@@ -1,0 +1,32 @@
+/* v1.8: admin pages with tabs ("hubs") and the simpler dashboard */
+
+/* ---- hub page: one title, one row of big tabs, then the page of that tab */
+.hubHead { margin-bottom: 14px; }
+.hubHead h1 { margin: 0; font-size: 21px; color: var(--brand-ink); display: flex; align-items: center; gap: 10px; }
+.hubHead h1 svg { color: var(--brand); }
+.hubHead p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+.tabs.hubTabs { gap: 6px; border-bottom: 0; margin-bottom: 18px; padding: 4px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; width: fit-content; max-width: 100%; }
+.tabs.hubTabs > button { border: 0; margin: 0; border-radius: 9px; padding: 8px 16px; font-weight: 600; color: var(--text-2); }
+.tabs.hubTabs > button:hover { background: var(--surface); color: var(--text); }
+.tabs.hubTabs > button.on { background: var(--surface); color: var(--brand); box-shadow: 0 1px 3px rgba(15, 30, 60, .12); border: 0; }
+/* inside a hub the page's own big title is replaced by the tab; its buttons stay */
+.hubBody > .pageHead h1 { display: none; }
+.hubBody > .pageHead { margin-bottom: 12px; }
+.hubBody > .pageHead p { display: none; }
+.hubBody > .hubHead, .hubBody > .admHero { display: none; }
+
+/* ---- dashboard: "needs attention" */
+.dashAttn { padding: 8px; }
+.attnList { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+.attnItem { display: flex; align-items: center; gap: 10px; text-align: start; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; min-width: 0; }
+.attnItem[data-go] { cursor: pointer; }
+.attnItem[data-go]:hover { border-color: var(--brand); }
+.attnItem > span { flex: 1 1 auto; min-width: 0; }
+.attnItem b { display: block; font-weight: 600; font-size: 13px; }
+.attnItem small { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.attnItem > svg:first-child { flex: 0 0 auto; padding: 6px; width: 30px; height: 30px; border-radius: 8px; box-sizing: border-box; }
+.attnItem.warn > svg:first-child { background: var(--warn-soft); color: var(--warn); }
+.attnItem.bad > svg:first-child { background: var(--bad-soft); color: var(--bad); }
+.attnItem > svg:last-child { color: var(--muted); flex: 0 0 auto; transform: scaleX(-1); }
+.attnOk { display: flex; align-items: center; gap: 8px; padding: 12px; color: var(--good); font-weight: 600; }
+.grid.g1 { grid-template-columns: 1fr; }

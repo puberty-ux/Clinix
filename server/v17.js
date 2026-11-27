@@ -28,6 +28,18 @@ const JOIN_FIELDS = ['allergies', 'chronic_diseases', 'past_history', 'family_hi
 function registerV17({ route, need, db, ops, audit, bus, UserError, version, startedAt, backupDir, sessionTools, clients, autoBackup }) {
   const fail = (m) => { throw new UserError(m); };
 
+  // v1.8 (once): the doctor work screens leave the admin menu also where the admin already saved his own menu
+  if (!db.getSetting('v18_admin_menu')) {
+    try {
+      const cfg = JSON.parse(db.getSetting('nav_config', '{}') || '{}');
+      if (cfg.admin && Array.isArray(cfg.admin.hidden)) {
+        for (const p of ['dr-queue', 'encounter', 'rx-list', 'templates', 'dr-stats']) if (!cfg.admin.hidden.includes(p)) cfg.admin.hidden.push(p);
+        db.setSetting('nav_config', JSON.stringify(cfg));
+      }
+    } catch (_) { }
+    db.setSetting('v18_admin_menu', '1');
+  }
+
   // every table that keeps a patient_id (found from the database itself, so tables added later are included)
   const patientTables = () => db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'patients'")
     .map(r => r.name).filter(t => db.columns(t).includes('patient_id'));

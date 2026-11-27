@@ -27,6 +27,16 @@ flowchart TB
 
 Every station has light / dark / automatic mode and its own colour (Admin → settings → station colours, or *this computer*).
 
+**New in v1.8 — a cleaner admin panel**
+
+- The admin menu went from 30 pages to 11, in two groups:
+  - **کار روزانه (daily work):** dashboard · **صندوق و حسابات** (central cashier, day accounts, withdrawals, lab and pharmacy monthly accounts as tabs) · **دواخانه** (summary, sales list, daily sales) · **کارمندان و معاشات** (employees, attendance, payroll) · لابراتوار · مریضان تکراری
+  - **تنظیمات و سیستم (setup & system):** **کاربران و داکتران** (users, doctors/services/fees) · **تنظیمات** (general settings + features & menus) · **طرح چاپ** (headers + prescription, receipt and lab report printing) · **سیستم و امنیت** (health, network, sessions, backup, activity log)
+- Duplicates removed: the menu editor was in Settings and in Features (now only in Features); print settings were split between Settings and Headers (now all in «طرح چاپ»).
+- Simpler dashboard: today's numbers, one **«نیازمند توجه» (needs attention)** list that joins work in progress, open bills, shortages and system problems (backups, simple passwords…), this month's numbers and one 12-month chart. Every item opens the page where it is fixed.
+- Doctor work screens (queue, writing prescriptions, templates) are no longer in the admin menu; they can be switched on in Features.
+- Old links, Ctrl+K search and dashboard buttons open the right tab. The other stations' menus did not change. Both changes can be switched off in Settings → features.
+
 **New in v1.7**
 
 - **Duplicate patients** (reception → «مریضان تکراری», or the «تکراری‌ها» button on the patients page): finds files that are probably the same person — same name and father's name (spelling differences like ي/ی, ك/ک, spaces and ZWNJ are ignored), same phone and name, or same tazkira number. Choose the file that stays and **merge**: every visit, prescription, lab request, sale, admission, deposit, document, vaccine and certificate moves to one code, empty fields (phone, address, tazkira…) are filled from the other file, allergies / illnesses / notes of both are kept, and the other code is removed. A preview shows exactly what moves; a backup is taken first. Two codes can also be merged by typing them. Groups that are really different people can be marked once and are not shown again.
