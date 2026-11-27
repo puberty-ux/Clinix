@@ -239,6 +239,54 @@ const r2 = (x) => Math.round(Number(x) * 100) / 100;
     const again = await call(S, 'POST', '/api/import/excel', { data: fs.readFileSync(xl).toString('base64') });
     assert.equal(again.purchases + again.expenses + again.daily, 0); ok('re-import skips duplicates');
   }
+  // ---- v1.7: duplicate patients and merging
+  const dupA = await call(R, 'POST', '/api/visits/create', { patient: { full_name: 'محمد کریم', father_name: 'عبدالله', sex: 'M', age_years: 40, phone: '0799 123 456', allergies: 'Penicillin' }, service_id: opd.id, doctor_id: drAbedi.id, fee: 300 });
+  const dupB = await call(R, 'POST', '/api/visits/create', { patient: { full_name: 'محمدكريم', father_name: 'عبد الله', sex: 'M', age_years: 40, address: 'کابل، کارته ۳', allergies: 'Aspirin' }, service_id: opd.id, doctor_id: drAbedi.id, fee: 300 });
+  assert.notEqual(dupA.patient_id, dupB.patient_id);
+  const groups = await call(R, 'GET', '/api/patients/duplicates');
+  const g = groups.find(x => x.patients.some(p => p.id === dupA.patient_id) && x.patients.some(p => p.id === dupB.patient_id));
+  assert.ok(g, 'duplicate group found'); assert.equal(g.reason, 'name'); ok('duplicates: "محمد کریم / عبدالله" and "محمدكريم / عبد الله" found as the same name');
+  await assert.rejects(call(P, 'GET', '/api/patients/duplicates'), /دسترسی/); ok('pharmacy cannot open duplicates');
+  const pv = await call(R, 'GET', `/api/patients/merge-preview?keep=${dupA.patient_id}&drop=${dupB.patient_id}`);
+  assert.equal(pv.move.visits, 1); assert.equal(pv.fill.address, 'کابل، کارته ۳'); ok('merge preview: 1 visit moves, empty address filled');
+  const mg = await call(R, 'POST', '/api/patients/merge', { keep: dupA.patient_id, drop: dupB.patient_id });
+  assert.equal(mg.moved.visits, 1);
+  const kept = await call(R, 'GET', `/api/get/patients/${dupA.patient_id}`);
+  assert.match(kept.allergies, /Penicillin/); assert.match(kept.allergies, /Aspirin/); assert.equal(kept.address, 'کابل، کارته ۳');
+  assert.equal((await call(R, 'GET', `/api/patient-basic/${dupA.patient_id}`)).visits.length, 2);
+  await assert.rejects(call(R, 'GET', `/api/patient-basic/${dupB.patient_id}`), /پیدا نشد/); ok('merge: visits moved, allergies joined, duplicate file removed');
+  assert.ok(!(await call(R, 'GET', '/api/patients/duplicates')).some(x => x.patients.some(p => p.id === dupB.patient_id))); ok('merged pair no longer listed');
+  // merge by code, and "different people" is remembered
+  const twA = await call(R, 'POST', '/api/visits/create', { patient: { full_name: 'زهرا', father_name: 'حسن', sex: 'F', age_years: 20 }, service_id: opd.id, doctor_id: drAbedi.id, fee: 300 });
+  const twB = await call(R, 'POST', '/api/visits/create', { patient: { full_name: 'زهرا', father_name: 'حسن', sex: 'F', age_years: 52 }, service_id: opd.id, doctor_id: drAbedi.id, fee: 300 });
+  await call(R, 'POST', '/api/patients/duplicates/ignore', { ids: [twA.patient_id, twB.patient_id] });
+  assert.ok(!(await call(R, 'GET', '/api/patients/duplicates')).some(x => x.patients.some(p => p.id === twB.patient_id))); ok('"different people" group hidden');
+  const codeA = (await call(R, 'GET', `/api/get/patients/${twA.patient_id}`)).code, codeB = (await call(R, 'GET', `/api/get/patients/${twB.patient_id}`)).code;
+  assert.equal((await call(R, 'GET', `/api/patients/merge-preview?keep_code=${codeA}&drop_code=${codeB.replace(/^\D+/, '')}`)).drop.id, twB.patient_id); ok('merge preview by code (prefix optional)');
+  await assert.rejects(call(R, 'POST', '/api/patients/merge', { keep: twA.patient_id, drop: twA.patient_id }), /خودش/); ok('a patient cannot be merged with itself');
+
+  // ---- v1.7: login lockout, sessions, health
+  for (let i = 0; i < 5; i++) await assert.rejects(login('pharm', 'wrong', 'pharmacy'), /نادرست/);
+  await assert.rejects(login('pharm', '1111', 'pharmacy'), /دقیقه/); ok('5 wrong passwords lock the user name for 5 minutes (even with the right password)');
+  await login('stock', '1111', 'stock'); ok('other users are not locked');
+  const ss = await call(A, 'GET', '/api/sessions');
+  assert.ok(ss.some(x => x.mine)); assert.ok(!ss.some(x => 'token' in x)); ok(`sessions: ${ss.length} listed, tokens not exposed`);
+  const lsess = ss.find(x => x.username === 'lab');
+  await call(A, 'POST', '/api/sessions/end', { id: lsess.id });
+  await assert.rejects(call(L, 'GET', '/api/me'), /وارد شوید/); ok('admin signs a computer out');
+  await assert.rejects(call(R, 'GET', '/api/sessions'), /دسترسی/); ok('only the admin sees sessions');
+  await call(A, 'POST', '/api/settings', { session_idle_days: '1' });
+  srv.db.run("INSERT INTO sessions(token, user_id, station, last_seen, created_at) SELECT 'old-session-token', id, 'doctor', datetime('now','localtime','-3 days'), datetime('now','localtime','-3 days') FROM users WHERE username='dr'");
+  await assert.rejects(call('old-session-token', 'GET', '/api/me'), /وارد شوید/);
+  assert.equal(srv.db.scalar("SELECT COUNT(*) FROM sessions WHERE token='old-session-token'"), 0); ok('a session idle longer than the limit is closed');
+  await call(D, 'GET', '/api/me'); ok('a session in use stays open');
+  const hl = await call(A, 'GET', '/api/system/health');
+  assert.ok(hl.checks.find(c => c.key === 'integrity').level === 'good'); assert.ok(hl.checks.find(c => c.key === 'weak_pw').level === 'bad');
+  ok(`health: ${hl.level}, ${hl.checks.length} checks, weak passwords found: ${hl.checks.find(c => c.key === 'weak_pw').detail}`);
+  await assert.rejects(call(R, 'GET', '/api/system/health'), /دسترسی/); ok('only the admin sees system health');
+  const sx = await fetch(base + '/..%2f..%2fpackage.json'); assert.notEqual(sx.status, 200);
+  const st2 = await fetch(base + '/%E0%A4%A'); assert.equal(st2.status, 400); ok('static files: no path escape, bad URL → 400');
+
   const net = await call(A, 'GET', '/api/network'); ok('network info: ' + net.addresses.map(a => a.address).join(','));
   await srv.close();
   console.log('ALL TESTS PASSED');

@@ -12,6 +12,7 @@ const { makeOps } = require('./ops');
 const { makeResources, allowed } = require('./resources');
 const { registerExtra } = require('./extra');
 const { registerV15 } = require('./v15');
+const { registerV17 } = require('./v17');
 
 const APP_ID = 'ACDB';
 const DISCOVERY_PORT = 41234;
@@ -62,7 +63,14 @@ async function createServer(opts = {}) {
   setInterval(() => { for (const c of clients.values()) { try { c.res.write(`: ping ${Date.now()}\n\n`); } catch (_) { } } }, 20000).unref();
 
   // ---------------- sessions ----------------
+  // A session that has not been used for `session_idle_days` days (Settings, 0 = never) is closed on the server.
+  // last_seen is kept in memory and written to the database at most every 10 minutes, so ordinary requests do not
+  // rewrite the database file.
   const sessionCache = new Map();
+  const SEEN_WRITE_MS = 10 * 60 * 1000;
+  const parseLocal = (s) => { const d = s ? new Date(String(s).replace(' ', 'T')) : null; return d && !isNaN(d) ? d.getTime() : 0; };
+  const idleLimitMs = () => { const d = Number(db.getSetting('session_idle_days', '30')); return d > 0 ? d * 86400000 : 0; };
+  function dropSession(token) { sessionCache.delete(token); db.run('DELETE FROM sessions WHERE token=?', [token]); }
   function authUser(req, url) {
     const h = req.headers.authorization || '';
     const token = h.startsWith('Bearer ') ? h.slice(7) : (url.searchParams.get('token') || '');
@@ -71,14 +79,51 @@ async function createServer(opts = {}) {
     if (!s) {
       const row = db.get('SELECT s.*, u.active FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', [token]);
       if (!row || !row.active) return null;
-      s = { token, user_id: row.user_id, station: row.station };
+      s = { token, user_id: row.user_id, station: row.station, seen: parseLocal(row.last_seen || row.created_at), written: parseLocal(row.last_seen || row.created_at) };
       sessionCache.set(token, s);
     }
+    const now = Date.now(), limit = idleLimitMs();
+    if (limit && s.seen && now - s.seen > limit) { dropSession(token); return null; }
+    s.seen = now;
+    if (now - (s.written || 0) > SEEN_WRITE_MS) { s.written = now; db.run('UPDATE sessions SET last_seen=? WHERE token=?', [ops.nowStr(), token]); }
     const u = db.get('SELECT * FROM users WHERE id=? AND active=1', [s.user_id]);
     if (!u) { sessionCache.delete(token); return null; }
     const pu = db.publicUser(u); pu.station = s.station; pu.token = token;
     return pu;
   }
+  // close sessions that were idle too long (also the ones never used again after a crash)
+  function sweepSessions() {
+    const limit = idleLimitMs(); if (!limit) return 0;
+    const d = new Date(Date.now() - limit), p = (n) => String(n).padStart(2, '0');
+    const cut = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    const old = db.all('SELECT token FROM sessions WHERE IFNULL(last_seen, created_at) < ?', [cut]).filter(r => !(sessionCache.get(r.token)?.seen > Date.now() - limit));
+    for (const r of old) dropSession(r.token);
+    return old.length;
+  }
+  sweepSessions();
+  setInterval(sweepSessions, 60 * 60 * 1000).unref();
+
+  // ---------------- login throttling ----------------
+  // 5 wrong passwords for one user name from one computer → that name is locked on that computer for 5 minutes;
+  // 20 wrong passwords from one computer → the computer waits 15 minutes. A correct login clears the counter.
+  const failures = new Map();   // key → { n, first, until }
+  const FAIL_WINDOW = 15 * 60 * 1000;
+  const LIMITS = { user: [5, 5 * 60 * 1000], ip: [20, 15 * 60 * 1000] };
+  const failKeys = (ip, username) => [['user', `u|${ip}|${String(username || '').trim().toLowerCase()}`], ['ip', `i|${ip}`]];
+  function loginBlocked(ip, username) {
+    const now = Date.now();
+    for (const [, k] of failKeys(ip, username)) { const f = failures.get(k); if (f && f.until > now) return Math.ceil((f.until - now) / 60000); }
+    return 0;
+  }
+  function loginFailed(ip, username) {
+    const now = Date.now();
+    for (const [kind, k] of failKeys(ip, username)) {
+      let f = failures.get(k); if (!f || now - f.first > FAIL_WINDOW) { f = { n: 0, first: now, until: 0 }; failures.set(k, f); }
+      f.n++; if (f.n >= LIMITS[kind][0]) { f.until = now + LIMITS[kind][1]; f.n = 0; f.first = now; }
+    }
+    if (failures.size > 5000) for (const [k, f] of failures) if (f.until < now && now - f.first > FAIL_WINDOW) failures.delete(k);
+  }
+  const loginOk = (ip, username) => failures.delete(failKeys(ip, username)[0][1]);
 
   // ---------------- backups ----------------
   function autoBackup(force) {
@@ -134,8 +179,12 @@ async function createServer(opts = {}) {
 
   route('GET', '/api/ping', () => ({ app: APP_ID, name: db.getSetting('clinic_name'), version, time: new Date().toISOString(), id: db.getSetting('server_id'), first_run: !!db.get("SELECT 1 x FROM users WHERE username='admin' AND must_change=1") }));
   route('POST', '/api/login', async ({ body, req }) => {
+    const ip = clientIp(req);
+    const wait = loginBlocked(ip, body.username);
+    if (wait) throw Object.assign(new UserError(`به خاطر چند بار رمز نادرست، ورود برای ${wait} دقیقه بسته است. بعداً دوباره کوشش کنید.`), { status: 429 });
     const u = db.login(body.username, body.password);
-    if (!u) throw new UserError('نام کاربری یا رمز عبور نادرست است');
+    if (!u) { loginFailed(ip, body.username); db.audit(null, 'login_failed', 'user', null, String(body.username || '').slice(0, 60), { station: ROLES.includes(body.station) ? body.station : 'browser', ip }); throw new UserError('نام کاربری یا رمز عبور نادرست است'); }
+    loginOk(ip, body.username);
     const station = ROLES.includes(body.station) ? body.station : null;
     // a station program opens only for the users of its own section (the admin too, unless allowed in Settings)
     if (station && db.getSetting('station_lock', '1') === '1' && u.role !== station && (u.role !== 'admin' || db.getSetting('station_lock_admin', '1') === '1')) {
@@ -408,6 +457,15 @@ async function createServer(opts = {}) {
 
   const extra = registerExtra({ route, need, db, ops, audit, bus, dataDir, ROLES, UserError });
   registerV15({ route, need, db, ops, audit, bus, ROLES, UserError });
+  const sessionTools = {
+    lastSeen: (token) => { const s = sessionCache.get(token); if (!s || !s.seen) return null; const d = new Date(s.seen), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; },
+    end: (token) => {
+      dropSession(token);
+      for (const [id, c] of clients) if (c.user.token === token) { try { c.res.write(`event: msg\ndata: ${JSON.stringify({ type: 'session:ended', data: {} })}\n\n`); c.res.end(); } catch (_) { } clients.delete(id); }
+      presenceChanged();
+    }
+  };
+  registerV17({ route, need, db, ops, audit, bus, UserError, version, startedAt, backupDir, sessionTools, clients, autoBackup });
 
   // ---------------- HTTP server ----------------
   async function handle(req, res) {
@@ -454,10 +512,11 @@ async function createServer(opts = {}) {
     req.on('close', () => { clients.delete(id); presenceChanged(); });
   }
   function serveStatic(p, res) {
-    let rel = decodeURIComponent(p).replace(/\\/g, '/');
+    let rel; try { rel = decodeURIComponent(p).replace(/\\/g, '/'); } catch (_) { res.writeHead(400); return res.end(); }
     if (rel === '/' || rel === '') rel = '/index.html';
+    const root = path.normalize(staticDir + path.sep);
     const file = path.normalize(path.join(staticDir, rel));
-    if (!file.startsWith(path.normalize(staticDir))) { res.writeHead(403); return res.end(); }
+    if (!file.startsWith(root)) { res.writeHead(403); return res.end(); }
     fs.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
       res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': /\.(woff2|png|jpg)$/.test(file) ? 'max-age=86400' : 'no-cache' });

@@ -27,6 +27,15 @@ flowchart TB
 
 Every station has light / dark / automatic mode and its own colour (Admin → settings → station colours, or *this computer*).
 
+**New in v1.7**
+
+- **Duplicate patients** (reception → «مریضان تکراری», or the «تکراری‌ها» button on the patients page): finds files that are probably the same person — same name and father's name (spelling differences like ي/ی, ك/ک, spaces and ZWNJ are ignored), same phone and name, or same tazkira number. Choose the file that stays and **merge**: every visit, prescription, lab request, sale, admission, deposit, document, vaccine and certificate moves to one code, empty fields (phone, address, tazkira…) are filled from the other file, allergies / illnesses / notes of both are kept, and the other code is removed. A preview shows exactly what moves; a backup is taken first. Two codes can also be merged by typing them. Groups that are really different people can be marked once and are not shown again.
+- **Active sessions** (admin → «ورودهای فعال و امنیت»): every computer / browser that is signed in, who, which station, IP, when it signed in and was last active, and whether it is online now. Sign out one computer, all computers of one user, or everyone except yourself — the station is signed out at once.
+- **Login protection**: 5 wrong passwords for one user name from one computer lock that name there for 5 minutes; 20 wrong passwords from one computer lock it for 15 minutes. Failed logins are written to the audit log (`login_failed`).
+- **Sessions expire**: a sign-in that has not been used for 30 days (changeable, 0 = never) is closed on the server.
+- **System health** (admin → «وضعیت سیستم»): database integrity check, last backup and its age, second backup copy (USB / network) reachable, users with simple passwords (1234, 1111 or the user name), free disk space, database size, record counts, memory and uptime — each marked good / attention / problem.
+- Fixes: the static file server compared paths without a trailing separator, and a malformed URL could raise an error — both fixed.
+
 **New in v1.6**
 
 - Every station is its own program: the admin panel exists only in the Admin program. With the admin name and password the other programs do not open (default); if that is allowed in Settings, the admin sees only that station's section there. A login is never carried from one station program to another.
@@ -96,7 +105,7 @@ Import the old Excel book (`Database.xlsx`: sheets *stock*, *مصارف*, *حس�
 - Electron 22 (last version supporting Windows 7), one code base, six station builds (`scripts/build-station.js`, GitHub Actions builds all installers).
 - Server (`server/`): Node HTTP + JSON API with per-role permissions, Server-Sent Events for live updates, UDP broadcast for auto-discovery, SQLite via sql.js (no native modules), atomic saves, daily backups, audit log. Can also run headless: `npm run server`.
 - UI (`renderer/`): plain HTML/CSS/JS served by the server, Persian RTL, solar (حمل، ثور…) calendar and date picker, Chart.js, Vazirmatn & Noto Nastaliq fonts.
-- Tests: `npm test` (full API workflow), `npm run demo -- ./data` (demo data), `scripts/ui_test.py` / `ui_flow.py` / `ui_flow2.py` / `ui_flow3.py` (Playwright).
+- Tests: `npm test` (full API workflow, incl. v1.7 merge / lockout / sessions / health), `npm run demo -- ./data` (demo data), `scripts/ui_test.py` / `ui_flow.py` / `ui_flow2.py` / `ui_flow3.py` (Playwright).
 - Waiting-room display: `http://<admin-ip>:8750/display.html` on any TV / browser (or the button in reception).
 - Database upgrades itself on start (schema v3: cashier, deposits, beds, lab materials, departments, schedules, reception types, referrers, kits); old data is kept.
 
