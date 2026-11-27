@@ -51,7 +51,7 @@
   }
   async function load() {
     try { const r = await api('GET', '/api/queue/display'); groups = r.groups; if (r.clinic && r.clinic !== clinic) { clinic = r.clinic; const h = $('#cName'); if (h) h.textContent = clinic; } draw(); }
-    catch (e) { if (e.status === 401) { token = ''; try { localStorage.removeItem('acdb_display_token'); } catch (_) { } login(); } }
+    catch (e) { if (e.status === 401) { token = ''; try { localStorage.removeItem('acdb_display_token'); } catch (_) { } login(); } else if (e.status === 403 && /تأیید/.test(e.message)) { $('#root').innerHTML = `<div class="dLogin"><h2 style="margin:0">این صفحه هنوز تأیید نشده</h2><p>${esc(e.message)}</p><a href="/" style="color:inherit">رفتن به صفحه اصلی و درخواست تأیید</a></div>`; } }
   }
   function tick() { const d = new Date(); const c = $('#clk'); if (c) c.innerHTML = `<b>${faT.format(d)}</b>${fa.format(d)}`; }
   function connect() {

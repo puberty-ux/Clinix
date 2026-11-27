@@ -1,17 +1,21 @@
 // Electron main process — one program, six station builds (admin / stock / reception / doctor / pharmacy / lab).
 // The Admin build also runs the clinic server (database + API + live events) for the local network.
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const dgram = require('dgram');
 const http = require('http');
+const https = require('https');
+const os = require('os');
 const pkg = require('./package.json');
 
 const STATIONS = { admin: 'مدیریت (Admin)', stock: 'انبار و حسابات', reception: 'پذیرش و نوبت', doctor: 'داکتر', pharmacy: 'دواخانه', lab: 'لابراتوار' };
 const argStation = (process.argv.find(a => a.startsWith('--station=')) || '').split('=')[1];
 const STATION = STATIONS[argStation] ? argStation : STATIONS[process.env.ACDB_STATION] ? process.env.ACDB_STATION : STATIONS[pkg.station] ? pkg.station : 'admin';
 const DEFAULT_PORT = 8750, DISCOVERY_PORT = 41234;
+// developer tools only when running from source (npm start) or with ACDB_DEVTOOLS=1
+const DEVTOOLS = !app.isPackaged || process.env.ACDB_DEVTOOLS === '1';
 
 app.setName(`Clinic ${STATION[0].toUpperCase() + STATION.slice(1)}`);
 let win = null, server = null, cfg = {};
@@ -44,30 +48,47 @@ function startDiscovery() {
   try {
     udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     udp.on('message', (m, rinfo) => {
-      try { const j = JSON.parse(String(m)); if (j.app === 'ACDB') found.set(rinfo.address + ':' + j.port, { url: `http://${rinfo.address}:${j.port}`, name: j.name, host: j.host, version: j.version, seen: Date.now() }); } catch (_) { }
+      try { const j = JSON.parse(String(m)); if (j.app === 'ACDB') found.set(rinfo.address + ':' + j.port, { url: `${j.tls ? 'https' : 'http'}://${rinfo.address}:${j.port}`, name: j.name, host: j.host, version: j.version, fp: j.fp || null, seen: Date.now() }); } catch (_) { }
     });
     udp.on('error', () => { });
     udp.bind(DISCOVERY_PORT + 1, () => { try { udp.setBroadcast(true); } catch (_) { } query(); });
   } catch (_) { }
 }
 function query() { try { udp && udp.send(Buffer.from('ACDB?'), DISCOVERY_PORT, '255.255.255.255'); } catch (_) { } }
+// v1.9: the server is reached over HTTPS with its own certificate; the station remembers ("pins") that
+// certificate the first time and afterwards refuses any other server that answers on the network.
+const fpHex = (f) => { f = String(f || ''); if (f.startsWith('sha256/')) return Buffer.from(f.slice(7), 'base64').toString('hex').toUpperCase(); return f.replace(/[^0-9a-f]/gi, '').toUpperCase(); };
+const shortFp = (hex) => (String(hex || '').slice(0, 16).match(/.{1,4}/g) || []).join('-');
 function ping(url, timeout = 2500) {
   return new Promise((resolve) => {
     try {
-      const req = http.get(url.replace(/\/+$/, '') + '/api/ping', { timeout }, (res) => {
-        let d = ''; res.on('data', c => d += c); res.on('end', () => { try { const j = JSON.parse(d); resolve(j.ok && j.data.app === 'ACDB' ? j.data : null); } catch (_) { resolve(null); } });
+      const u = new URL(url.replace(/\/+$/, '') + '/api/ping');
+      const lib = u.protocol === 'https:' ? https : http;
+      const req = lib.get(u, { timeout, rejectUnauthorized: false, agent: false }, (res) => {
+        const fp = u.protocol === 'https:' ? fpHex(res.socket.getPeerCertificate().fingerprint256) : null;
+        let d = ''; res.on('data', c => d += c); res.on('end', () => {
+          try { const j = JSON.parse(d); if (!(j.ok && j.data.app === 'ACDB')) return resolve(null); resolve({ ...j.data, cert: fp, mismatch: !!(fp && cfg.pin && fp !== cfg.pin) }); } catch (_) { resolve(null); }
+        });
       });
       req.on('timeout', () => { req.destroy(); resolve(null); }); req.on('error', () => resolve(null));
     } catch (_) { resolve(null); }
   });
 }
+// an old address (http://…) is moved to HTTPS on the same computer and port
+const toHttps = (url) => String(url || '').replace(/^http:\/\//, 'https://');
+const serverOrigin = () => { try { return new URL(cfg.server).origin; } catch (_) { return null; } };
+const isAllowedUrl = (url) => {
+  try { const u = new URL(url); if (u.protocol === 'file:') return /\/renderer\/connect\.html$/.test(u.pathname.replace(/\\/g, '/'));
+    if (STATION === 'admin') return u.origin === `http://127.0.0.1:${server ? server.port : DEFAULT_PORT}`;
+    return u.origin === serverOrigin(); } catch (_) { return false; }
+};
 
 // ---------------- window ----------------
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 1100, minHeight: 680, show: false, autoHideMenuBar: true, backgroundColor: '#f4f6f9',
     title: `${STATIONS[STATION]} — سیستم جامع کلینیک`, icon: path.join(__dirname, 'assets', `icon-${STATION}.png`),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: false, additionalArguments: ['--station=' + STATION] }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: false, devTools: DEVTOOLS, webSecurity: true, additionalArguments: ['--station=' + STATION] }
   });
   Menu.setApplicationMenu(null);
   const w = win;
@@ -76,17 +97,24 @@ function createWindow() {
   w.webContents.on('render-process-gone', () => { if (!w.isDestroyed() && !quitting) w.webContents.reload(); });
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || w.isDestroyed()) return;
-    if (input.key === 'F12') w.webContents.toggleDevTools();
+    if (input.key === 'F12' && DEVTOOLS) w.webContents.toggleDevTools();
     if (input.key === 'F5') w.webContents.reload();
     if (input.key === 'F11') w.setFullScreen(!w.isFullScreen());
   });
+  // the window only ever shows the clinic server (and the local connect page); everything else is refused
+  w.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
+  w.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
+  w.webContents.on('will-attach-webview', (e) => e.preventDefault());
   w.webContents.setWindowOpenHandler(({ url }) => {
     // the queue display (TV) opens in its own window; other links in the browser
-    if (/\/display\.html/.test(url)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#0b1220', icon: path.join(__dirname, 'assets', `icon-${STATION}.png`) } };
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (/\/display\.html/.test(url) && isAllowedUrl(url)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#0b1220', icon: path.join(__dirname, 'assets', `icon-${STATION}.png`), webPreferences: { devTools: DEVTOOLS, nodeIntegration: false, contextIsolation: true } } };
+    if (/^https:\/\//.test(url) || /^http:\/\/(wa\.me|api\.whatsapp\.com)\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  w.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => { if (isMain && !w.isDestroyed() && STATION !== 'admin' && !String(url).startsWith('file:') && code !== -3) showConnect('اتصال به سرور ممکن نشد: ' + desc); });
+  w.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => {
+    if (!isMain || w.isDestroyed() || STATION === 'admin' || String(url).startsWith('file:') || code === -3) return;
+    showConnect(code <= -200 && code > -300 ? 'شناسه امنیتی سرور با سروری که این کمپیوتر می‌شناسد فرق دارد. اگر کمپیوتر مدیر دوباره نصب شده، «اعتماد به سرور جدید» را بزنید؛ در غیر آن به مدیر خبر دهید.' : 'اتصال به سرور ممکن نشد: ' + desc, true);
+  });
   win.on('page-title-updated', (e) => e.preventDefault());
   if (process.env.ACDB_SHOT) {   // automated smoke test: save a screenshot after the page loads, then quit
     win.webContents.on('did-finish-load', () => setTimeout(async () => {
@@ -102,52 +130,69 @@ function createWindow() {
     if (r.response === 0 && !w.isDestroyed()) { w.__closing = true; w.close(); }
   });
 }
-function showConnect(msg) {
+function showConnect(msg, changed) {
   if (!alive()) return;
   startDiscovery(); query();
-  win.loadFile(path.join(__dirname, 'renderer', 'connect.html'), { query: { station: STATION, msg: msg || '', server: cfg.server || '' } });
+  win.loadFile(path.join(__dirname, 'renderer', 'connect.html'), { query: { station: STATION, msg: msg || '', server: cfg.server || '', changed: changed ? '1' : '', pin: cfg.pin ? shortFp(cfg.pin) : '' } });
 }
 async function openStation() {
   if (!alive()) return;
   if (STATION === 'admin') return win.loadURL(`http://127.0.0.1:${server.port}/?station=admin`);
-  if (cfg.server && await ping(cfg.server)) return alive() && win.loadURL(`${cfg.server.replace(/\/+$/, '')}/?station=${STATION}`);
-  // try to find the server automatically for a few seconds
+  if (cfg.server) {
+    // stations of v1.8 and older saved an http:// address
+    let p = await ping(toHttps(cfg.server)); if (p && toHttps(cfg.server) !== cfg.server) { cfg.server = toHttps(cfg.server); saveCfg(); }
+    if (p && p.mismatch) return showConnect('شناسه امنیتی سرور (' + shortFp(p.cert) + ') با سروری که این کمپیوتر می‌شناسد (' + shortFp(cfg.pin) + ') فرق دارد. اگر کمپیوتر مدیر دوباره نصب شده، «اعتماد به سرور جدید» را بزنید؛ در غیر آن به مدیر خبر دهید.', true);
+    if (p) { if (!cfg.pin && p.cert) { cfg.pin = p.cert; saveCfg(); } return alive() && win.loadURL(`${cfg.server.replace(/\/+$/, '')}/?station=${STATION}`); }
+  }
+  // try to find the server automatically for a few seconds (only a server with the remembered certificate, if any)
   startDiscovery();
   for (let i = 0; i < 8; i++) {
     query(); await new Promise(r => setTimeout(r, 500));
-    for (const s of found.values()) if (await ping(s.url)) { cfg.server = s.url; saveCfg(); return alive() && win.loadURL(`${s.url}/?station=${STATION}`); }
+    for (const s of found.values()) {
+      const p = await ping(s.url); if (!p || p.mismatch) continue;
+      if (!cfg.pin) continue;   // a first connection is chosen by a person on the connect screen, never automatically
+      cfg.server = s.url; saveCfg(); return alive() && win.loadURL(`${s.url}/?station=${STATION}`);
+    }
   }
   showConnect(cfg.server ? 'سرور قبلی (' + cfg.server + ') پاسخ نمی‌دهد. کمپیوتر مدیر روشن است؟' : '');
 }
 
 // ---------------- IPC for the page ----------------
 function registerIpc() {
-  ipcMain.handle('native:info', () => ({ station: STATION, version: app.getVersion(), server: cfg.server || null, isServer: STATION === 'admin' }));
-  ipcMain.handle('native:printers', async (e) => { try { return await e.sender.getPrintersAsync(); } catch (_) { return []; } });
-  ipcMain.handle('native:print', (e, o = {}) => new Promise((resolve) => {
+  const fromApp = (e) => isAllowedUrl((e.senderFrame && e.senderFrame.url) || '');
+  const fromConnect = (e) => { try { return new URL((e.senderFrame && e.senderFrame.url) || '').protocol === 'file:'; } catch (_) { return false; } };
+  const guard = (check, fn) => (e, ...a) => { if (!check(e)) throw new Error('not allowed'); return fn(e, ...a); };
+  const H = (name, check, fn) => ipcMain.handle(name, guard(check, fn));
+  H('native:info', fromApp, () => ({ station: STATION, version: app.getVersion(), server: cfg.server || null, isServer: STATION === 'admin', hostname: os.hostname(), server_fp: cfg.pin ? shortFp(cfg.pin) : null }));
+  H('native:printers', fromApp, async (e) => { try { return await e.sender.getPrintersAsync(); } catch (_) { return []; } });
+  H('native:print', fromApp, (e, o = {}) => new Promise((resolve) => {
     const opts = { silent: !!o.silent, printBackground: true, margins: { marginType: 'none' } };
     if (o.deviceName) opts.deviceName = o.deviceName;
     if (o.pageSize) opts.pageSize = o.pageSize;
     e.sender.print(opts, (success, reason) => resolve({ success, reason }));
   }));
-  ipcMain.handle('native:pdf', async (e, o = {}) => {
+  H('native:pdf', fromApp, async (e, o = {}) => {
     const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender) || undefined, { defaultPath: String(o.name || 'document').replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (r.canceled || !r.filePath) return null;
     const pdf = await e.sender.printToPDF({ pageSize: o.pageSize || 'A4', printBackground: true, margins: { marginType: 'none' }, preferCSSPageSize: true });
     fs.writeFileSync(r.filePath, pdf); shell.openPath(r.filePath); return r.filePath;
   });
-  ipcMain.handle('native:changeServer', () => { showConnect(''); return true; });
-  ipcMain.handle('native:openData', () => { if (STATION === 'admin') shell.openPath(dataDir()); return dataDir(); });
-  ipcMain.handle('native:discover', async () => { startDiscovery(); query(); await new Promise(r => setTimeout(r, 1200)); return [...found.values()].filter(s => Date.now() - s.seen < 15000); });
-  ipcMain.handle('native:connect', async (_e, url) => {
+  H('native:changeServer', fromApp, () => { showConnect(''); return true; });
+  H('native:openData', fromApp, () => { if (STATION === 'admin') shell.openPath(dataDir()); return STATION === 'admin' ? dataDir() : null; });
+  H('native:discover', fromConnect, async () => { startDiscovery(); query(); await new Promise(r => setTimeout(r, 1200)); return [...found.values()].filter(s => Date.now() - s.seen < 15000); });
+  // connect is allowed only from the local connect screen, where a person typed or picked the server
+  H('native:connect', fromConnect, async (_e, url, opts = {}) => {
     let u = String(url || '').trim(); if (!u) throw new Error('آدرس سرور را وارد کنید');
-    if (!/^https?:\/\//.test(u)) u = 'http://' + u;
+    if (!/^https?:\/\//.test(u)) u = 'https://' + u;
     if (!/:\d+/.test(u.replace(/^https?:\/\//, ''))) u = u.replace(/\/+$/, '') + ':' + DEFAULT_PORT;
+    u = toHttps(u);
     const p = await ping(u, 4000);
     if (!p) throw new Error('سرور در این آدرس پیدا نشد: ' + u);
-    cfg.server = u.replace(/\/+$/, ''); saveCfg();
+    if (p.mismatch && !opts.trustNew) { const e = new Error('شناسه امنیتی این سرور (' + shortFp(p.cert) + ') با سرور قبلی (' + shortFp(cfg.pin) + ') فرق دارد.'); throw e; }
+    if (!p.cert) throw new Error('این سرور اتصال امن (HTTPS) ندارد. برنامه مدیر را به نسخه 1.9 به‌روز کنید.');
+    cfg.server = u.replace(/\/+$/, ''); cfg.pin = p.cert; saveCfg();
     if (alive()) win.loadURL(`${cfg.server}/?station=${STATION}`);
-    return p;
+    return { ...p, fp: shortFp(p.cert) };
   });
 }
 
@@ -155,6 +200,13 @@ app.whenReady().then(async () => {
   if (!gotLock) return;
   loadCfg();
   registerIpc();
+  session.defaultSession.setCertificateVerifyProc((req, cb) => {
+    let host = null; try { host = new URL(cfg.server).hostname; } catch (_) { }
+    if (!host || req.hostname !== host) return cb(-3);              // not the clinic server: the normal checks
+    const fp = fpHex(req.certificate && req.certificate.fingerprint);
+    cb(cfg.pin && fp === cfg.pin ? 0 : -2);                          // the clinic server: only the remembered certificate
+  });
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(['notifications', 'fullscreen', 'clipboard-sanitized-write'].includes(permission)));
   createWindow();
   if (STATION === 'admin') {
     try {

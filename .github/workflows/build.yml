@@ -24,19 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - station: admin
-            name: Admin
-          - station: stock
-            name: Stock
-          - station: reception
-            name: Reception
-          - station: doctor
-            name: Doctor
-          - station: pharmacy
-            name: Pharmacy
-          - station: lab
-            name: Lab
+        station: [admin, stock, reception, doctor, pharmacy, lab]
+        # win7: Electron 22 (last version for Windows 7/8, 32 + 64 bit) — modern: a supported Electron for Windows 10/11 (64 bit)
+        flavor: [win7, modern]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,21 +34,29 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - name: Build ${{ matrix.name }} installer (Windows 7/8/10/11, 32 + 64 bit in one setup)
+      - name: Use a supported Electron (Windows 10/11 build)
+        if: matrix.flavor == 'modern'
         shell: bash
-        run: >
-          npx electron-builder --win --publish never
-          -c.extraMetadata.station=${{ matrix.station }}
-          "-c.extraMetadata.productName=Clinic ${{ matrix.name }}"
-          "-c.productName=Clinic ${{ matrix.name }}"
-          -c.appId=af.clinic.acdb.${{ matrix.station }}
-          -c.win.icon=assets/icon-${{ matrix.station }}.png
-          -c.win.signAndEditExecutable=true
-          "-c.nsis.shortcutName=Clinic ${{ matrix.name }}"
-          '-c.nsis.artifactName=Clinic-${{ matrix.name }}-Setup-${version}.${ext}'
+        run: npm install --no-save electron@44
+      - name: Build installer
+        shell: bash
+        run: |
+          case "${{ matrix.station }}" in admin) NAME=Admin;; stock) NAME=Stock;; reception) NAME=Reception;; doctor) NAME=Doctor;; pharmacy) NAME=Pharmacy;; lab) NAME=Lab;; esac
+          EV="$(node -p "require('electron/package.json').version")"
+          if [ "${{ matrix.flavor }}" = "win7" ]; then TARGET="--win"; SUFFIX="-Win7"; else TARGET="--win nsis:x64"; SUFFIX=""; fi
+          npx electron-builder $TARGET --publish never \
+            -c.electronVersion=$EV \
+            -c.extraMetadata.station=${{ matrix.station }} \
+            "-c.extraMetadata.productName=Clinic $NAME" \
+            "-c.productName=Clinic $NAME" \
+            -c.appId=af.clinic.acdb.${{ matrix.station }} \
+            -c.win.icon=assets/icon-${{ matrix.station }}.png \
+            -c.win.signAndEditExecutable=true \
+            "-c.nsis.shortcutName=Clinic $NAME" \
+            "-c.nsis.artifactName=Clinic-$NAME-Setup-\${version}$SUFFIX.\${ext}"
       - uses: actions/upload-artifact@v4
         with:
-          name: Clinic-${{ matrix.name }}
+          name: Clinic-${{ matrix.station }}-${{ matrix.flavor }}
           path: dist/*.exe
           if-no-files-found: error
 
@@ -77,7 +75,8 @@ jobs:
         with:
           files: out/*.exe
           body: |
-            One installer per computer / station (each works on Windows 7, 8, 10 and 11, 32-bit and 64-bit):
+            Two installers per station: **…-Setup-x.y.z.exe** for Windows 10/11 (64-bit, current and supported Electron — use this whenever you can)
+            and **…-Setup-x.y.z-Win7.exe** for Windows 7/8 (32 + 64 bit, older Electron 22). Install the Admin program first, then approve each station computer once with its 6-digit code (Admin → سیستم و امنیت → کمپیوترهای مجاز).
             - **Clinic-Admin-Setup** — the Admin PC. Also runs the clinic server and the database. Install this first.
             - **Clinic-Stock-Setup** — stock, purchase factors, expenses, daily accounts and profit.
             - **Clinic-Reception-Setup** — registration, turns, reservations and fees.

@@ -140,17 +140,17 @@ function registerV17({ route, need, db, ops, audit, bus, UserError, version, sta
   // ================================================================ active sessions (admin)
   route('GET', '/api/sessions', ({ user }) => {
     need(user);
-    const live = new Map(); for (const c of clients.values()) live.set(c.user.token, (live.get(c.user.token) || 0) + 1);
+    const live = new Map(); for (const c of clients.values()) live.set(c.user.sid, (live.get(c.user.sid) || 0) + 1);
     return db.all('SELECT s.token, s.station, s.ip, s.created_at, s.last_seen, u.id user_id, u.username, u.full_name, u.role FROM sessions s JOIN users u ON u.id=s.user_id ORDER BY IFNULL(s.last_seen, s.created_at) DESC')
-      .map(s => ({ id: s.token.slice(0, 12), station: s.station, ip: s.ip, created_at: s.created_at, last_seen: sessionTools.lastSeen(s.token) || s.last_seen, user_id: s.user_id, username: s.username, full_name: s.full_name, role: s.role, online: live.has(s.token), mine: s.token === user.token }));
+      .map(s => ({ id: s.token.slice(0, 12), station: s.station, ip: s.ip, created_at: s.created_at, last_seen: sessionTools.lastSeen(s.token) || s.last_seen, user_id: s.user_id, username: s.username, full_name: s.full_name, role: s.role, online: live.has(s.token), mine: s.token === user.sid }));
   });
   route('POST', '/api/sessions/end', ({ user, body, req }) => {
     need(user);
     let tokens = [];
     if (body.id) tokens = db.all('SELECT token FROM sessions WHERE substr(token,1,12)=?', [String(body.id)]).map(r => r.token);
     else if (body.user_id) tokens = db.all('SELECT token FROM sessions WHERE user_id=?', [Number(body.user_id)]).map(r => r.token);
-    else if (body.all_others) tokens = db.all('SELECT token FROM sessions WHERE token<>?', [user.token]).map(r => r.token);
-    tokens = tokens.filter(t => t !== user.token);
+    else if (body.all_others) tokens = db.all('SELECT token FROM sessions WHERE token<>?', [user.sid]).map(r => r.token);
+    tokens = tokens.filter(t => t !== user.sid);
     if (!tokens.length) fail(body.id ? 'این ورود پیدا نشد (یا ورود خود شماست)' : 'ورود دیگری وجود ندارد');
     for (const t of tokens) sessionTools.end(t);
     audit(user, 'end_sessions', 'session', null, String(tokens.length), req);
@@ -170,7 +170,7 @@ function registerV17({ route, need, db, ops, audit, bus, UserError, version, sta
     if (fk.length) add('warn', 'fk', `${fk.length} ارتباط شکسته در دیتابیس`, [...new Set(fk.map(r => r.table))].join(', '));
 
     // backups
-    let backups = []; try { backups = fs.readdirSync(backupDir).filter(f => f.endsWith('.sqlite')).map(f => ({ f, t: fs.statSync(path.join(backupDir, f)).mtimeMs, size: fs.statSync(path.join(backupDir, f)).size })).sort((a, b) => b.t - a.t); } catch (_) { }
+    let backups = []; try { backups = fs.readdirSync(backupDir).filter(f => /\.sqlite(\.enc)?$/.test(f)).map(f => ({ f, t: fs.statSync(path.join(backupDir, f)).mtimeMs, size: fs.statSync(path.join(backupDir, f)).size })).sort((a, b) => b.t - a.t); } catch (_) { }
     const last = backups[0];
     const hours = last ? (Date.now() - last.t) / 3600000 : null;
     if (db.getSetting('auto_backup', '1') !== '1') add('bad', 'backup_off', 'پشتیبان خودکار خاموش است', 'قابلیت‌ها ← پشتیبان خودکار روزانه');
@@ -180,6 +180,10 @@ function registerV17({ route, need, db, ops, audit, bus, UserError, version, sta
     const extraDir = db.getSetting('backup_extra_dir', '');
     if (!extraDir) add('warn', 'backup_extra', 'کاپی دوم پشتیبان (USB / شبکه) تنظیم نشده', 'اگر هارد دیسک این کمپیوتر خراب شود، پشتیبان‌ها هم از بین می‌روند.');
     else { let ok = false; try { fs.accessSync(extraDir, fs.constants.W_OK); ok = true; } catch (_) { } ok ? add('good', 'backup_extra', 'کاپی دوم پشتیبان در دسترس است', extraDir) : add('bad', 'backup_extra', 'پوشه کاپی دوم پشتیبان در دسترس نیست', extraDir); }
+    // v1.9: backups made before encryption may still sit unencrypted on the USB / network copy
+    if (extraDir) { let plain = []; try { plain = fs.readdirSync(extraDir).filter(f => /^clinic-.*\.sqlite$/.test(f)); } catch (_) { } if (plain.length) add('warn', 'backup_plain', `${plain.length} پشتیبان قدیمی رمزگذاری نشده روی کاپی دوم (USB / شبکه)`, 'این فایل‌ها همه اطلاعات مریضان را بدون رمز دارند؛ از آن پوشه پاک کنید: ' + extraDir); }
+    const devs = db.scalar('SELECT COUNT(*) FROM devices WHERE revoked_at IS NULL') || 0;
+    add('good', 'devices', `${devs} کمپیوتر تأیید شده`, 'فقط این کمپیوترها (و برنامه مدیر روی همین سرور) به سیستم وصل می‌شوند؛ ارتباط رمزگذاری شده (HTTPS).');
 
     // security
     const admins = db.all("SELECT id, username, pass_hash, pass_salt FROM users WHERE active=1 AND role='admin'");

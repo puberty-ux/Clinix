@@ -2,6 +2,8 @@
 // to every station on the local network (WiFi / LAN), and announces itself so stations find it automatically.
 'use strict';
 const http = require('http');
+const https = require('https');
+const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -13,13 +15,16 @@ const { makeResources, allowed } = require('./resources');
 const { registerExtra } = require('./extra');
 const { registerV15 } = require('./v15');
 const { registerV17 } = require('./v17');
+const { registerV19 } = require('./v19');
+const sec = require('./security');
 
 const APP_ID = 'ACDB';
 const DISCOVERY_PORT = 41234;
 const ROLES = ['admin', 'stock', 'reception', 'doctor', 'pharmacy', 'lab'];
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.wav': 'audio/wav' };
-const PUBLIC_SETTINGS_DENY = new Set(['server_id']);
+const PUBLIC_SETTINGS_DENY = new Set(['server_id', 'report_secret']);
+const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'no-referrer' };
 
 function lanAddresses() {
   const out = [];
@@ -42,6 +47,17 @@ async function createServer(opts = {}) {
   let lastSave = null;
 
   const db = await new ClinicDatabase(path.join(dataDir, 'clinic.sqlite'), { wasmPath: opts.wasmPath, onSaved: () => { lastSave = new Date(); } }).open();
+
+  // ---------------- v1.9 security setup ----------------
+  // trustLocal: a request from this computer itself (the Admin program) counts as the admin station.
+  // localStation 'any' and enforcePasswordChange false exist only for the automated tests.
+  const trustLocal = opts.trustLocal !== false;
+  const localStation = opts.localStation || 'admin';
+  const enforcePw = opts.enforcePasswordChange !== false;
+  const tls = opts.tls === false ? null : sec.loadTls(dataDir, log);
+  const bkKey = sec.backupKey(dataDir);
+  if (!db.getSetting('report_secret')) db.setSetting('report_secret', sec.randomHex(32));
+  if (db.getSetting('sessions_hashed') !== '1') { db.run('DELETE FROM sessions'); db.setSetting('sessions_hashed', '1'); }   // old plain tokens: everyone signs in once more
 
   // ---------------- live events (Server-Sent Events) ----------------
   const clients = new Map();   // id → { res, user, station, ip, since, last }
@@ -66,29 +82,63 @@ async function createServer(opts = {}) {
   // A session that has not been used for `session_idle_days` days (Settings, 0 = never) is closed on the server.
   // last_seen is kept in memory and written to the database at most every 10 minutes, so ordinary requests do not
   // rewrite the database file.
-  const sessionCache = new Map();
+  const sessionCache = new Map();   // sha256(token) → session
   const SEEN_WRITE_MS = 10 * 60 * 1000;
   const parseLocal = (s) => { const d = s ? new Date(String(s).replace(' ', 'T')) : null; return d && !isNaN(d) ? d.getTime() : 0; };
   const idleLimitMs = () => { const d = Number(db.getSetting('session_idle_days', '30')); return d > 0 ? d * 86400000 : 0; };
-  function dropSession(token) { sessionCache.delete(token); db.run('DELETE FROM sessions WHERE token=?', [token]); }
+  function dropSession(sid) { sessionCache.delete(sid); db.run('DELETE FROM sessions WHERE token=?', [sid]); }
+
+  // ---------------- approved computers ----------------
+  const isLoopback = (req) => { const ip = clientIp(req); return ip === '127.0.0.1' || ip === '::1'; };
+  const isLocal = (req) => trustLocal && isLoopback(req);
+  function cookies(req) { const o = {}; for (const part of String(req.headers.cookie || '').split(';')) { const i = part.indexOf('='); if (i > 0) o[part.slice(0, i).trim()] = part.slice(i + 1).trim(); } return o; }
+  const devCache = new Map();
+  function deviceOf(req) {
+    const c = cookies(req).acdb_dev; if (!c) return null;
+    const [id, secret] = c.split('.'); const n = Number(id); if (!n || !/^[0-9a-f]{64}$/.test(secret || '')) return null;
+    let d = devCache.get(n);
+    if (d === undefined) { d = db.get('SELECT * FROM devices WHERE id=? AND revoked_at IS NULL AND key_hash IS NOT NULL', [n]) || null; if (d) d._w = 0; devCache.set(n, d); }
+    if (!d || !sec.safeEqualHex(sec.sha256(secret), d.key_hash)) return null;
+    if (Date.now() - d._w > SEEN_WRITE_MS) { d._w = Date.now(); db.run('UPDATE devices SET last_seen=?, last_ip=? WHERE id=?', [ops.nowStr(), clientIp(req), d.id]); }
+    return d;
+  }
+  // where a request comes from: an approved computer (its station is fixed by the admin), or this server PC
+  function originOf(req, claimed) {
+    const d = deviceOf(req);
+    if (d) return { station: d.station, id: 'd' + d.id, device: d };
+    if (isLocal(req)) {
+      if (localStation === 'any') return { station: ROLES.includes(claimed) ? claimed : null, id: 'local' };
+      if (!claimed || claimed === 'admin' || claimed === 'browser' || claimed === 'display') return { station: 'admin', id: 'local' };
+    }
+    return null;
+  }
+  function setDeviceCookie(res, req, value) {
+    res.setHeader('Set-Cookie', `acdb_dev=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=315360000${req.socket.encrypted ? '; Secure' : ''}`);
+  }
+  const UNPAIRED = 'این کمپیوتر هنوز توسط مدیر تأیید نشده. صفحه اصلی برنامه را باز کنید و «درخواست تأیید» بزنید.';
+
   function authUser(req, url) {
     const h = req.headers.authorization || '';
     const token = h.startsWith('Bearer ') ? h.slice(7) : (url.searchParams.get('token') || '');
-    if (!token) return null;
-    let s = sessionCache.get(token);
+    if (!token || token.length > 200) return null;
+    const sid = sec.sha256(token);
+    let s = sessionCache.get(sid);
     if (!s) {
-      const row = db.get('SELECT s.*, u.active FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', [token]);
+      const row = db.get('SELECT s.*, u.active FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', [sid]);
       if (!row || !row.active) return null;
-      s = { token, user_id: row.user_id, station: row.station, seen: parseLocal(row.last_seen || row.created_at), written: parseLocal(row.last_seen || row.created_at) };
-      sessionCache.set(token, s);
+      s = { sid, user_id: row.user_id, station: row.station, device_id: row.device_id || null, seen: parseLocal(row.last_seen || row.created_at), written: parseLocal(row.last_seen || row.created_at) };
+      sessionCache.set(sid, s);
     }
+    // a login works only on the computer it was made on (a copied token is useless elsewhere)
+    if (s.device_id === 'local') { if (!isLocal(req)) return null; }
+    else if (s.device_id) { const o = originOf(req); if (!o || o.id !== s.device_id) return null; }
     const now = Date.now(), limit = idleLimitMs();
-    if (limit && s.seen && now - s.seen > limit) { dropSession(token); return null; }
+    if (limit && s.seen && now - s.seen > limit) { dropSession(sid); return null; }
     s.seen = now;
-    if (now - (s.written || 0) > SEEN_WRITE_MS) { s.written = now; db.run('UPDATE sessions SET last_seen=? WHERE token=?', [ops.nowStr(), token]); }
+    if (now - (s.written || 0) > SEEN_WRITE_MS) { s.written = now; db.run('UPDATE sessions SET last_seen=? WHERE token=?', [ops.nowStr(), sid]); }
     const u = db.get('SELECT * FROM users WHERE id=? AND active=1', [s.user_id]);
-    if (!u) { sessionCache.delete(token); return null; }
-    const pu = db.publicUser(u); pu.station = s.station; pu.token = token;
+    if (!u) { sessionCache.delete(sid); return null; }
+    const pu = db.publicUser(u); pu.station = s.station; pu.token = token; pu.sid = sid; pu.device_id = s.device_id;
     return pu;
   }
   // close sessions that were idle too long (also the ones never used again after a crash)
@@ -131,18 +181,28 @@ async function createServer(opts = {}) {
       if (!force && db.getSetting('auto_backup', '1') !== '1') return null;
       fs.mkdirSync(backupDir, { recursive: true });
       const day = ops.today();
-      const target = path.join(backupDir, force ? `clinic-${day}-${Date.now()}.sqlite` : `clinic-${day}.sqlite`);
+      // v1.9: backups are encrypted (AES-256-GCM) with the key in <data>/backup.key — a lost USB copy is unreadable
+      const target = path.join(backupDir, force ? `clinic-${day}-${Date.now()}.sqlite.enc` : `clinic-${day}.sqlite.enc`);
       if (force || !fs.existsSync(target)) {
-        fs.writeFileSync(target, db.exportBytes());
+        fs.writeFileSync(target, sec.encrypt(db.exportBytes(), bkKey));
         const extra = db.getSetting('backup_extra_dir', '');   // second copy on a USB / network drive
         if (extra) { try { fs.mkdirSync(extra, { recursive: true }); fs.copyFileSync(target, path.join(extra, path.basename(target))); } catch (e) { log('extra backup failed', e.message); } }
       }
       const keep = Math.max(3, Number(db.getSetting('backup_keep', '30')) || 30);
-      const files = fs.readdirSync(backupDir).filter(f => /^clinic-\d{4}-\d{2}-\d{2}\.sqlite$/.test(f)).sort();
+      const files = fs.readdirSync(backupDir).filter(f => /^clinic-\d{4}-\d{2}-\d{2}\.sqlite(\.enc)?$/.test(f)).sort((a, b) => a.slice(7, 17).localeCompare(b.slice(7, 17)));
       files.slice(0, Math.max(0, files.length - keep)).forEach(f => fs.unlinkSync(path.join(backupDir, f)));
       return target;
     } catch (e) { log('backup failed', e.message); return null; }
   }
+  // older, unencrypted backups on this PC are encrypted once
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    for (const f of fs.readdirSync(backupDir).filter(f => f.endsWith('.sqlite'))) {
+      const src = path.join(backupDir, f), buf = fs.readFileSync(src);
+      if (!sec.isEncrypted(buf)) { fs.writeFileSync(src + '.enc', sec.encrypt(buf, bkKey)); const t = fs.statSync(src).mtime; fs.utimesSync(src + '.enc', t, t); }
+      fs.unlinkSync(src);
+    }
+  } catch (e) { log('backup encryption failed', e.message); }
   autoBackup();
   setInterval(() => autoBackup(), 60 * 60 * 1000).unref();
 
@@ -162,7 +222,7 @@ async function createServer(opts = {}) {
   }
   const send = (res, status, obj, headers = {}) => {
     const body = Buffer.from(JSON.stringify(obj));
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', ...headers });
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store', ...SEC_HEADERS, ...headers });
     res.end(body);
   };
   const filterDays = (rows, role) => {
@@ -173,36 +233,55 @@ async function createServer(opts = {}) {
     return rows.map(r => { const o = { date: r.date }; keep.forEach(k => o[k] = r[k]); return o; });
   };
 
+  // ---------------- request rules (v1.9) ----------------
+  const OPEN_API = new Set(['/api/ping', '/api/device', '/api/pair/start', '/api/pair/status']);
+  const MUST_CHANGE_OK = new Set(['/api/me', '/api/bootstrap', '/api/change-password', '/api/logout', '/api/ping', '/api/device']);
+  const FINANCE_BLOCK = new Set(['/api/reports/medicine-sales', '/api/reports/compare', '/api/reports/suppliers']);
+  const stripFinance = (v) => Array.isArray(v) ? v.map(stripFinance) : (v && typeof v === 'object') ? Object.fromEntries(Object.entries(v).filter(([k]) => !/profit|cost|margin/i.test(k)).map(([k, x]) => [k, stripFinance(x)])) : v;
+
   // ---------------- API routes ----------------
   const routes = [];
   const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
 
-  route('GET', '/api/ping', () => ({ app: APP_ID, name: db.getSetting('clinic_name'), version, time: new Date().toISOString(), id: db.getSetting('server_id'), first_run: !!db.get("SELECT 1 x FROM users WHERE username='admin' AND must_change=1") }));
+  route('GET', '/api/ping', ({ req }) => ({ app: APP_ID, name: db.getSetting('clinic_name'), version, time: new Date().toISOString(), id: db.getSetting('server_id'), tls: !!tls, fp: tls ? sec.shortFp(tls.fingerprint) : null,
+    first_run: isLocal(req) && !!db.get("SELECT 1 x FROM users WHERE username='admin' AND must_change=1") }));
+  // what this computer is: approved (and for which station), this server PC, or waiting for approval
+  route('GET', '/api/device', ({ req, query }) => {
+    const o = originOf(req, query.station);
+    return { paired: !!o?.device, local: isLocal(req), station: o ? o.station : null, name: o?.device?.name || null, need_pairing: !o, https: !!req.socket.encrypted,
+      server_fp: tls ? sec.shortFp(tls.fingerprint) : null, enforce_password: enforcePw };
+  });
   route('POST', '/api/login', async ({ body, req }) => {
     const ip = clientIp(req);
+    const origin = originOf(req, body.station);
+    if (!origin) throw Object.assign(new UserError(UNPAIRED), { status: 403, code: 'unpaired' });
     const wait = loginBlocked(ip, body.username);
     if (wait) throw Object.assign(new UserError(`به خاطر چند بار رمز نادرست، ورود برای ${wait} دقیقه بسته است. بعداً دوباره کوشش کنید.`), { status: 429 });
     const u = db.login(body.username, body.password);
     if (!u) { loginFailed(ip, body.username); db.audit(null, 'login_failed', 'user', null, String(body.username || '').slice(0, 60), { station: ROLES.includes(body.station) ? body.station : 'browser', ip }); throw new UserError('نام کاربری یا رمز عبور نادرست است'); }
     loginOk(ip, body.username);
-    const station = ROLES.includes(body.station) ? body.station : null;
-    // a station program opens only for the users of its own section (the admin too, unless allowed in Settings)
-    if (station && db.getSetting('station_lock', '1') === '1' && u.role !== station && (u.role !== 'admin' || db.getSetting('station_lock_admin', '1') === '1')) {
-      const names = { admin: 'مدیر', stock: 'انبار و حسابات', reception: 'پذیرش', doctor: 'داکتر', pharmacy: 'دواخانه', lab: 'لابراتوار' };
+    // the station is decided by the server (approved computer / this PC), never by what the program says
+    const station = origin.station;
+    const names = { admin: 'مدیر', stock: 'انبار و حسابات', reception: 'پذیرش', doctor: 'داکتر', pharmacy: 'دواخانه', lab: 'لابراتوار' };
+    if (u.role === 'admin' && station && station !== 'admin') throw new UserError('حساب مدیر فقط در برنامه مدیر روی کمپیوتر سرور باز می‌شود.');
+    if (station && u.role !== 'admin' && u.role !== station && db.getSetting('station_lock', '1') === '1')
       throw new UserError(`این کاربر مربوط به بخش «${names[u.role]}» است و در این کمپیوتر (${names[station]}) اجازه ورود ندارد.`);
-    }
+    // a password that breaks the rules has to be changed now
+    if (enforcePw && !u.must_change && sec.passwordProblem(body.password, { role: u.role, username: u.username })) { db.run('UPDATE users SET must_change=1 WHERE id=?', [u.id]); u.must_change = 1; }
     const token = crypto.randomBytes(24).toString('hex');
-    db.insert('sessions', { token, user_id: u.id, station: station || 'browser', ip: clientIp(req), last_seen: ops.nowStr() });
+    db.insert('sessions', { token: sec.sha256(token), user_id: u.id, station: station || 'browser', device_id: origin.id, ip: clientIp(req), last_seen: ops.nowStr() });
     db.audit(u, 'login', 'user', u.id, '', { station: station || 'browser', ip: clientIp(req) });
     return { token, user: { ...u, station: station || 'browser' } };
   });
-  route('POST', '/api/logout', ({ user }) => { if (user) { db.run('DELETE FROM sessions WHERE token=?', [user.token]); sessionCache.delete(user.token); } return true; });
+  route('POST', '/api/logout', ({ user }) => { if (user) dropSession(user.sid); return true; });
   route('GET', '/api/me', ({ user }) => { need(user, ...ROLES); return user; });
-  route('POST', '/api/change-password', ({ user, body }) => {
+  route('POST', '/api/change-password', ({ user, body, req }) => {
     need(user, ...ROLES);
     if (!db.checkPassword(user.id, body.old)) throw new UserError('رمز فعلی نادرست است');
-    if (String(body.new || '').length < 4) throw new UserError('رمز جدید باید حداقل ۴ حرف باشد');
-    db.setPassword(user.id, body.new); return true;
+    const bad = enforcePw ? sec.passwordProblem(body.new, { role: user.role, username: user.username }) : (String(body.new || '').length < 4 ? 'رمز جدید باید حداقل ۴ حرف باشد' : null);
+    if (bad) throw new UserError(bad);
+    if (String(body.new) === String(body.old)) throw new UserError('رمز جدید باید با رمز فعلی فرق داشته باشد');
+    db.setPassword(user.id, body.new); audit(user, 'change_password', 'user', user.id, '', req); return true;
   });
   route('GET', '/api/bootstrap', ({ user }) => {
     need(user, ...ROLES);
@@ -226,12 +305,12 @@ async function createServer(opts = {}) {
     if (body.id) {
       if (Number(body.id) === user.id && (body.role !== 'admin' || !body.active)) throw new UserError('نمی‌توانید نقش یا فعال بودن حساب خودتان را تغییر دهید');
       db.update('users', body.id, { full_name: body.full_name || null, role: body.role, doctor_id: body.doctor_id || null, phone: body.phone || null, active: body.active ? 1 : 0, no_finance: body.no_finance ? 1 : 0 }); sessionCache.clear();
-      if (body.password) { if (String(body.password).length < 4) throw new UserError('رمز باید حداقل ۴ حرف باشد'); db.setPassword(body.id, body.password); db.run('UPDATE users SET must_change=1 WHERE id=?', [body.id]); }
+      if (body.password) { const bad = enforcePw ? sec.passwordProblem(body.password, { role: body.role, username: body.username }) : (String(body.password).length < 4 ? 'رمز باید حداقل ۴ حرف باشد' : null); if (bad) throw new UserError(bad); db.setPassword(body.id, body.password); db.run('UPDATE users SET must_change=1 WHERE id=?', [body.id]); }
       if (!body.active) { db.run('DELETE FROM sessions WHERE user_id=?', [body.id]); sessionCache.clear(); }
       audit(user, 'update', 'user', body.id, body.username, req); return body.id;
     }
     if (!body.username || !body.password) throw new UserError('نام کاربری و رمز الزامی است');
-    if (String(body.password).length < 4) throw new UserError('رمز باید حداقل ۴ حرف باشد');
+    { const bad = enforcePw ? sec.passwordProblem(body.password, { role: body.role, username: body.username }) : (String(body.password).length < 4 ? 'رمز باید حداقل ۴ حرف باشد' : null); if (bad) throw new UserError(bad); }
     if (db.get('SELECT id FROM users WHERE username=?', [String(body.username).trim()])) throw new UserError('این نام کاربری قبلاً ثبت شده');
     const id = db.createUser(body); if (body.no_finance) db.run('UPDATE users SET no_finance=1 WHERE id=?', [id]); audit(user, 'create', 'user', id, body.username + ' / ' + body.role, req); return id;
   });
@@ -431,7 +510,7 @@ async function createServer(opts = {}) {
     return { clients: presence(), addresses: lanAddresses(), port, hostname: os.hostname(), started: startedAt, last_save: lastSave, db_file: db.file, db_size: size, version,
       users_by_role: db.all('SELECT role, COUNT(*) c FROM users WHERE active=1 GROUP BY role'), sessions: db.all('SELECT s.station, s.ip, s.last_seen, u.username, u.full_name, u.role FROM sessions s JOIN users u ON u.id=s.user_id ORDER BY s.last_seen DESC LIMIT 50') };
   });
-  route('GET', '/api/backups', ({ user }) => { need(user); fs.mkdirSync(backupDir, { recursive: true }); return fs.readdirSync(backupDir).filter(f => f.endsWith('.sqlite')).sort().reverse().map(f => ({ name: f, size: fs.statSync(path.join(backupDir, f)).size, at: fs.statSync(path.join(backupDir, f)).mtime })); });
+  route('GET', '/api/backups', ({ user }) => { need(user); fs.mkdirSync(backupDir, { recursive: true }); return fs.readdirSync(backupDir).filter(f => /\.sqlite(\.enc)?$/.test(f)).sort().reverse().map(f => ({ name: f, size: fs.statSync(path.join(backupDir, f)).size, at: fs.statSync(path.join(backupDir, f)).mtime })); });
   route('POST', '/api/backups/now', ({ user, req }) => { need(user, 'stock'); const f = autoBackup(true); audit(user, 'backup', 'database', null, f, req); return path.basename(f || ''); });
   route('POST', '/api/backups/restore', ({ user, body, req }) => {
     need(user);
@@ -439,18 +518,35 @@ async function createServer(opts = {}) {
     if (body.name) { const f = path.join(backupDir, path.basename(String(body.name))); if (!fs.existsSync(f)) throw new UserError('فایل پیدا نشد'); buf = fs.readFileSync(f); }
     else if (body.data) buf = Buffer.from(String(body.data), 'base64');
     else throw new UserError('فایلی انتخاب نشده');
+    if (sec.isEncrypted(buf)) {
+      // this PC's key first; a backup from another clinic PC needs that PC's recovery code
+      let plain = null;
+      try { plain = sec.decrypt(buf, bkKey); } catch (_) { }
+      if (!plain && body.recovery) { try { plain = sec.decrypt(buf, sec.keyFromRecovery(body.recovery)); } catch (e) { throw new UserError(/۶۴/.test(e.message) ? e.message : 'کد بازیابی با این فایل جور نمی‌آید'); } }
+      if (!plain) throw Object.assign(new UserError('این پشتیبان در کمپیوتر دیگری رمزگذاری شده. کد بازیابی همان کمپیوتر را وارد کنید.'), { code: 'need_recovery' });
+      buf = plain;
+    }
     autoBackup(true);
-    db.restoreFrom(buf); sessionCache.clear();
+    db.restoreFrom(buf); sessionCache.clear(); devCache.clear();
+    if (!db.getSetting('report_secret')) db.setSetting('report_secret', sec.randomHex(32));   // a backup from before v1.9
     audit(user, 'restore', 'database', null, body.name || 'upload', req);
     bus.emit({ type: 'reload', data: {} });
     return true;
   });
-  route('POST', '/api/import/excel', ({ user, body, req }) => {
+  // the backup key as a recovery code, to restore an encrypted backup on another computer (asks the admin password again)
+  route('POST', '/api/backups/recovery-code', ({ user, body, req }) => {
+    need(user);
+    if (!db.checkPassword(user.id, body.password)) throw new UserError('رمز عبور نادرست است');
+    audit(user, 'show_recovery_code', 'database', null, '', req);
+    return sec.recoveryCode(bkKey);
+  });
+  route('POST', '/api/import/excel', async ({ user, body, req }) => {
     need(user, 'stock');
     if (!body.data) throw new UserError('فایل اکسل انتخاب نشده');
+    const wb = await require('./xlsx-safe').readWorkbook(Buffer.from(String(body.data), 'base64'));
     autoBackup(true);
     const { importWorkbook } = require('./import-xlsx');
-    const sum = importWorkbook(db, ops, Buffer.from(String(body.data), 'base64'), user);
+    const sum = importWorkbook(db, ops, wb, user);
     audit(user, 'import', 'excel', null, body.name || '', req);
     return sum;
   });
@@ -459,24 +555,36 @@ async function createServer(opts = {}) {
   registerV15({ route, need, db, ops, audit, bus, ROLES, UserError });
   const sessionTools = {
     lastSeen: (token) => { const s = sessionCache.get(token); if (!s || !s.seen) return null; const d = new Date(s.seen), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; },
-    end: (token) => {
-      dropSession(token);
-      for (const [id, c] of clients) if (c.user.token === token) { try { c.res.write(`event: msg\ndata: ${JSON.stringify({ type: 'session:ended', data: {} })}\n\n`); c.res.end(); } catch (_) { } clients.delete(id); }
+    end: (sid) => {
+      dropSession(sid);
+      for (const [id, c] of clients) if (c.user.sid === sid) { try { c.res.write(`event: msg\ndata: ${JSON.stringify({ type: 'session:ended', data: {} })}\n\n`); c.res.end(); } catch (_) { } clients.delete(id); }
       presenceChanged();
     }
   };
+  // every login made on one computer (when that computer is revoked or moved to another station)
+  const endSessionsWhere = (deviceId) => { for (const r of db.all('SELECT token FROM sessions WHERE device_id=?', [deviceId])) sessionTools.end(r.token); };
   registerV17({ route, need, db, ops, audit, bus, UserError, version, startedAt, backupDir, sessionTools, clients, autoBackup });
+  registerV19({ route, need, db, audit, bus, UserError, clientIp, fingerprint: tls?.fingerprint, setCookie: setDeviceCookie, endSessionsWhere,
+    devices: { changed: () => devCache.clear(), online: () => new Set([...clients.values()].map(c => c.user.device_id).filter(Boolean)) } });
 
   // ---------------- HTTP server ----------------
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
-    if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST' }); return res.end(); }
+    // only this PC may use plain HTTP; every other computer is sent to HTTPS
+    if (tls && !req.socket.encrypted && !isLoopback(req)) {
+      if (url.pathname.startsWith('/api/')) return send(res, 426, { ok: false, error: 'اتصال باید رمزگذاری شده (HTTPS) باشد. برنامه این بخش را به نسخه جدید به‌روز کنید.', code: 'https' });
+      const host = String(req.headers.host || '').replace(/[^\w.:\[\]-]/g, '');
+      res.writeHead(301, { Location: `https://${host}${url.pathname}${url.search}`, ...SEC_HEADERS }); return res.end();
+    }
+    if (req.method === 'OPTIONS') { res.writeHead(204, SEC_HEADERS); return res.end(); }   // no cross-site access (no CORS)
+    // nothing but the pairing pages answers a computer that the admin has not approved
+    if (url.pathname.startsWith('/api/') && !OPEN_API.has(url.pathname) && !originOf(req)) return send(res, 403, { ok: false, error: UNPAIRED, code: 'unpaired' });
     if (url.pathname === '/api/events') return events(req, res, url);
     if (url.pathname === '/api/backup/download') {
       const user = authUser(req, url);
-      if (!user || !['admin', 'stock'].includes(user.role)) return send(res, 403, { ok: false, error: 'Forbidden' });
-      const buf = db.exportBytes(); audit(user, 'download_backup', 'database', null, '', req);
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="clinic-backup-${ops.today()}.sqlite"`, 'Content-Length': buf.length });
+      if (!user || !['admin', 'stock'].includes(user.role) || (enforcePw && user.must_change)) return send(res, 403, { ok: false, error: 'Forbidden' });
+      const buf = sec.encrypt(db.exportBytes(), bkKey); audit(user, 'download_backup', 'database', null, '', req);
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="clinic-backup-${ops.today()}.sqlite.enc"`, 'Content-Length': buf.length, ...SEC_HEADERS });
       return res.end(buf);
     }
     if (url.pathname.startsWith('/api/patient-docs/file/')) return extra.rawDoc(url, authUser(req, url), res);
@@ -487,13 +595,17 @@ async function createServer(opts = {}) {
         const params = url.pathname.match(r.re).groups || {};
         const body = req.method === 'POST' ? await readBody(req) : {};
         const user = authUser(req, url);
+        // a user who still has to change the password can do nothing else
+        if (enforcePw && user && user.must_change && !MUST_CHANGE_OK.has(url.pathname)) return send(res, 403, { ok: false, error: 'اول رمز عبور خود را تغییر دهید.', code: 'must_change' });
+        if (user && user.no_finance && FINANCE_BLOCK.has(url.pathname)) return send(res, 403, { ok: false, error: 'دسترسی به گزارش مالی ندارید' });
         const query = Object.fromEntries(url.searchParams);
-        const data = await r.fn({ req, res, user, params, body, query, url });
+        let data = await r.fn({ req, res, user, params, body, query, url });
+        if (user && user.no_finance && url.pathname.startsWith('/api/reports/')) data = stripFinance(data);   // «no finance» users: no profit / cost figures
         return send(res, 200, { ok: true, data });
       } catch (e) {
         if (!(e instanceof UserError)) log('error', req.method, url.pathname, e.stack || e);
         const msg = e instanceof UserError ? e.message : (/UNIQUE constraint/.test(e.message) ? 'این مورد تکراری است' : /FOREIGN KEY/.test(e.message) ? 'این مورد در جای دیگر استفاده شده و قابل حذف نیست' : 'خطای سرور: ' + e.message);
-        return send(res, e.status || (e instanceof UserError ? 400 : 500), { ok: false, error: msg });
+        return send(res, e.status || (e instanceof UserError ? 400 : 500), { ok: false, error: msg, ...(e.code && typeof e.code === 'string' && !/^E[A-Z]/.test(e.code) ? { code: e.code } : {}) });
       }
     }
     return serveStatic(url.pathname, res);
@@ -501,12 +613,13 @@ async function createServer(opts = {}) {
   function events(req, res, url) {
     const user = authUser(req, url);
     if (!user) { res.writeHead(401); return res.end(); }
-    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'Access-Control-Allow-Origin': '*', 'X-Accel-Buffering': 'no' });
+    if (enforcePw && user.must_change) { res.writeHead(403); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SEC_HEADERS });
     res.write('retry: 3000\n\n');
     const id = crypto.randomBytes(6).toString('hex');
     const c = { id, res, user, station: url.searchParams.get('station') || user.station || 'browser', ip: clientIp(req), since: new Date(), last: new Date() };
     clients.set(id, c);
-    db.run('UPDATE sessions SET last_seen=? WHERE token=?', [ops.nowStr(), user.token]);
+    db.run('UPDATE sessions SET last_seen=? WHERE token=?', [ops.nowStr(), user.sid]);
     res.write(`event: msg\ndata: ${JSON.stringify({ type: 'hello', data: { id } })}\n\n`);
     presenceChanged();
     req.on('close', () => { clients.delete(id); presenceChanged(); });
@@ -519,13 +632,25 @@ async function createServer(opts = {}) {
     if (!file.startsWith(root)) { res.writeHead(403); return res.end(); }
     fs.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': /\.(woff2|png|jpg)$/.test(file) ? 'max-age=86400' : 'no-cache' });
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': /\.(woff2|png|jpg)$/.test(file) ? 'max-age=86400' : 'no-cache', ...SEC_HEADERS });
       res.end(buf);
     });
   }
 
-  const server = http.createServer((req, res) => { handle(req, res).catch(e => { log('fatal', e); try { send(res, 500, { ok: false, error: e.message }); } catch (_) { } }); });
-  server.keepAliveTimeout = 65000;
+  // one port for both: a TLS handshake (first byte 0x16) goes to HTTPS, anything else to HTTP (allowed only from this PC)
+  const onRequest = (req, res) => { handle(req, res).catch(e => { log('fatal', e); try { send(res, 500, { ok: false, error: e.message }); } catch (_) { } }); };
+  const httpServer = http.createServer(onRequest); httpServer.keepAliveTimeout = 65000;
+  const httpsServer = tls ? https.createServer({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2' }, onRequest) : null;
+  if (httpsServer) { httpsServer.keepAliveTimeout = 65000; httpsServer.on('tlsClientError', () => { }); }
+  const server = net.createServer((sock) => {
+    sock.on('error', () => { });
+    sock.setTimeout(30000, () => { if (!sock.__routed) sock.destroy(); });
+    sock.once('data', (buf) => {
+      sock.__routed = true; sock.setTimeout(0); sock.pause(); sock.unshift(buf);
+      (buf[0] === 0x16 && httpsServer ? httpsServer : httpServer).emit('connection', sock);
+      process.nextTick(() => sock.resume());
+    });
+  });
   const sockets = new Set();
   server.on('connection', (sock) => { sockets.add(sock); sock.on('close', () => sockets.delete(sock)); });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, opts.host || '0.0.0.0', resolve); });
@@ -536,7 +661,7 @@ async function createServer(opts = {}) {
   if (opts.discovery !== false) {
     try {
       udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-      const msg = () => Buffer.from(JSON.stringify({ app: APP_ID, port, name: db.getSetting('clinic_name'), host: os.hostname(), id: db.getSetting('server_id'), version }));
+      const msg = () => Buffer.from(JSON.stringify({ app: APP_ID, port, name: db.getSetting('clinic_name'), host: os.hostname(), id: db.getSetting('server_id'), version, tls: !!tls, fp: tls ? sec.shortFp(tls.fingerprint) : null }));
       udp.on('message', (m, rinfo) => { if (String(m) === APP_ID + '?') udp.send(msg(), rinfo.port, rinfo.address); });
       udp.on('error', (e) => log('discovery error', e.message));
       udp.bind(DISCOVERY_PORT, () => {
@@ -552,7 +677,7 @@ async function createServer(opts = {}) {
   }
 
   return {
-    port, db, ops, server, dataDir, backupDir,
+    port, db, ops, server, dataDir, backupDir, fingerprint: tls ? tls.fingerprint : null,
     addresses: () => lanAddresses(),
     close: () => new Promise(r => {
       clearInterval(announceTimer); try { udp && udp.close(); } catch (_) { }

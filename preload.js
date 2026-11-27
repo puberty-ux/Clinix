@@ -16,5 +16,5 @@ contextBridge.exposeInMainWorld('native', {
   changeServer: () => ipcRenderer.invoke('native:changeServer'),
   openData: () => ipcRenderer.invoke('native:openData'),
   discover: () => ipcRenderer.invoke('native:discover'),
-  connect: (url) => ipcRenderer.invoke('native:connect', url)
+  connect: (url, opts) => ipcRenderer.invoke('native:connect', url, opts && opts.trustNew ? { trustNew: true } : {})
 });

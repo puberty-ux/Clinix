@@ -649,7 +649,7 @@ function makeOps(db, bus) {
     if (!r0) fail('درخواست آزمایش با این کد پیدا نشد');
     const r = labRequestsFull([db.get('SELECT * FROM v_lab_requests WHERE id=?', [r0.id])])[0];
     r.patient = db.get('SELECT * FROM patients WHERE id=?', [r.patient_id]);
-    r.verify_key = crypto.createHmac('sha256', String(setting('server_id', 'acdb'))).update(String(r.lab_code)).digest('hex').slice(0, 8).toUpperCase();
+    r.verify_key = crypto.createHmac('sha256', String(setting('report_secret', '') || setting('server_id', 'acdb'))).update(String(r.lab_code)).digest('hex').slice(0, 8).toUpperCase();
     r.payments = db.all('SELECT * FROM lab_payments WHERE request_id=? ORDER BY id', [r.id]);
     // tests to fill: panels expand to their components
     const testIds = [];

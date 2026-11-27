@@ -183,11 +183,11 @@ async function startSession() {
   // admin: arrange the tabs / cards / charts of the open page
   $('#layoutBtn')?.remove();
   if (viewRole() === 'admin') { const lb = document.createElement('button'); lb.className = 'topBtn'; lb.id = 'layoutBtn'; lb.title = 'چیدمان این صفحه (پنهان / جابجا کردن تب‌ها، بخش‌ها و چارت‌ها)'; lb.innerHTML = icon('edit', 16); lb.onclick = () => Layout.toggleEdit(); $('#themeBtn').before(lb); }
-  connectEvents();
+  if (!u.must_change) connectEvents();   // after a forced password change the dialog connects
   document.documentElement.dataset.view = viewRole();
   if (typeof V16 !== 'undefined') V16.start();
+  if (u.must_change) await changePasswordDlg(true);
   go(HOME[viewRole()] || 'local');
-  if (u.must_change) setTimeout(() => changePasswordDlg(true), 400);
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (_) { }
 }
 function onSessionLost() {
@@ -203,16 +203,20 @@ async function logout() {
   $('#loginPass').value = ''; $('#loginPass').focus();
 }
 function changePasswordDlg(forced) {
-  const m = modal({ title: 'تغییر رمز عبور', body: `${forced ? '<div class="warnBox">برای امنیت، رمز پیش‌فرض را تغییر دهید.</div>' : ''}
-    <div class="stack"><label class="field"><span>رمز فعلی</span><input type="password" id="cp_old"></label>
-    <label class="field"><span>رمز جدید</span><input type="password" id="cp_new"></label>
-    <label class="field"><span>تکرار رمز جدید</span><input type="password" id="cp_new2"></label></div>`,
-    foot: `<button class="btn primary" id="cp_ok">ذخیره رمز</button><button class="btn" data-close2>بعداً</button>` });
-  $('[data-close2]', m.el).onclick = m.close;
-  $('#cp_ok', m.el).onclick = async () => {
-    const a = $('#cp_new', m.el).value; if (a !== $('#cp_new2', m.el).value) return toast('تکرار رمز یکسان نیست', 'bad');
-    try { await API.post('/api/change-password', { old: $('#cp_old', m.el).value, new: a }); toast('رمز عبور تغییر کرد', 'good'); m.close(); } catch (e) { errToast(e); }
-  };
+  return new Promise((resolve) => {
+    const rule = App.user?.role === 'admin' ? 'حداقل ۸ حرف، و نه فقط عدد' : 'حداقل ۶ حرف';
+    let done = false;
+    const m = modal({ title: 'تغییر رمز عبور', onClose: () => { if (!done && forced) logout(); resolve(done); }, body: `${forced ? '<div class="warnBox">برای امنیت، اول رمز خود را تغییر دهید. تا رمز تغییر نکند برنامه باز نمی‌شود.</div>' : ''}
+      <div class="stack"><label class="field"><span>رمز فعلی</span><input type="password" id="cp_old" autocomplete="current-password"></label>
+      <label class="field"><span>رمز جدید <span class="hint">(${rule}؛ رمزهای ساده مثل 1234 قبول نمی‌شوند)</span></span><input type="password" id="cp_new" autocomplete="new-password"></label>
+      <label class="field"><span>تکرار رمز جدید</span><input type="password" id="cp_new2" autocomplete="new-password"></label></div>`,
+      foot: `<button class="btn primary" id="cp_ok">ذخیره رمز</button><button class="btn" data-close2>${forced ? 'خروج' : 'بعداً'}</button>` });
+    $('[data-close2]', m.el).onclick = m.close;
+    $('#cp_ok', m.el).onclick = async () => {
+      const a = $('#cp_new', m.el).value; if (a !== $('#cp_new2', m.el).value) return toast('تکرار رمز یکسان نیست', 'bad');
+      try { await API.post('/api/change-password', { old: $('#cp_old', m.el).value, new: a }); done = true; if (App.user && App.user.must_change) { App.user.must_change = 0; connectEvents(); } toast('رمز عبور تغییر کرد', 'good'); m.close(); } catch (e) { errToast(e); }
+    };
+  });
 }
 
 // ---------- live events ----------
@@ -308,14 +312,14 @@ const globalSearch = debounce(async () => {
     const up = q.toUpperCase();
     if (/^(RX|R)?-?\d+$/.test(up) && isRole('pharmacy', 'doctor')) {
       const r = await API.list('prescriptions', { q: up.replace(/^R(X)?-?/, ''), limit: 5 });
-      r.filter(x => x.rx_code.includes(up.replace(/^RX-?/, '')) || x.rx_code === up).forEach(x => out.push({ code: x.rx_code, text: `نسخه — ${x.full_name}`, extra: statusPill(RX_STATUS, x.status), go: () => role === 'doctor' ? openPatientFile(x.patient_id) : go('pos', { code: x.rx_code }) }));
+      r.filter(x => x.rx_code.includes(up.replace(/^RX-?/, '')) || x.rx_code === up).forEach(x => out.push({ code: x.rx_code, text: `نسخه — ${esc(x.full_name)}`, extra: statusPill(RX_STATUS, x.status), go: () => role === 'doctor' ? openPatientFile(x.patient_id) : go('pos', { code: x.rx_code }) }));
     }
     if (/^(LB|L)?-?\d+$/.test(up) && isRole('lab', 'doctor')) {
       const r = await API.list('lab_requests', { q: up.replace(/^L(B)?-?/, ''), limit: 5 });
-      r.filter(x => x.lab_code.includes(up.replace(/^LB-?/, ''))).forEach(x => out.push({ code: x.lab_code, text: `آزمایش — ${x.full_name}`, extra: statusPill(LAB_STATUS, x.status), go: () => role === 'doctor' ? openPatientFile(x.patient_id) : openLabWork(x.id) }));
+      r.filter(x => x.lab_code.includes(up.replace(/^LB-?/, ''))).forEach(x => out.push({ code: x.lab_code, text: `آزمایش — ${esc(x.full_name)}`, extra: statusPill(LAB_STATUS, x.status), go: () => role === 'doctor' ? openPatientFile(x.patient_id) : openLabWork(x.id) }));
     }
     const ps = await API.list('patients', { q, limit: 10 });
-    ps.forEach(p => out.push({ code: p.code, text: `${p.full_name} <small class="muted">ولد ${esc(p.father_name || '—')}</small>`, extra: `<small class="muted ltr">${esc(p.phone || '')}</small>`,
+    ps.forEach(p => out.push({ code: p.code, text: `${esc(p.full_name)} <small class="muted">ولد ${esc(p.father_name || '—')}</small>`, extra: `<small class="muted ltr">${esc(p.phone || '')}</small>`,
       go: () => isRole('doctor') ? openPatientFile(p.id) : isRole('reception') ? go('reception', { patient_id: p.id }) : isRole('lab') ? go('lab-walkin', { patient_id: p.id }) : openPatientBasic(p.id) }));
   } catch (e) { console.warn(e); }
   box.innerHTML = out.length ? out.map((r, i) => `<div class="ddItem" data-i="${i}"><span class="code">${esc(r.code)}</span><span style="flex:1">${r.text}</span>${r.extra || ''}</div>`).join('') : '<div class="empty">چیزی پیدا نشد</div>';
@@ -362,6 +366,15 @@ function tickClock() { const d = new Date(); $('#clock').textContent = `${WEEKDA
     $('#loginClinic').textContent = ping.name || $('#loginClinic').textContent;
     App.firstRun = ping.first_run;
   } catch (e) { $('#loginErr').textContent = e.message; }
+  // the page add-ons (v17–v19.js) load after this file; wait for them before showing any screen
+  if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
+  // v1.9: the server decides which station this computer is; an unapproved computer asks the admin first
+  try {
+    const dv = await API.get('/api/device', { station: App.station || '' });
+    App.device = dv;
+    if (dv.need_pairing) return showPairing(dv);
+    if (dv.station && dv.station !== App.station && !(window.native && window.native.station)) { const u = new URL(location.href); u.searchParams.set('station', dv.station); history.replaceState(null, '', u); detectStation(); }
+  } catch (_) { }
   if (API.token) {
     try { App.user = await API.get('/api/me'); if (App.station && App.user.station !== App.station) throw new Error('station'); return await startSession(); }
     catch (_) { API.setToken(''); App.user = null; }

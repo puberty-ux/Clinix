@@ -19,7 +19,9 @@
       <label class="field"><span>یا آدرس سرور را وارد کنید (IP کمپیوتر مدیر)</span><input id="url" class="ltr" placeholder="192.168.1.10:8750"></label>
       <button class="btn primary" id="go" style="margin-top:10px">اتصال</button>
       <div class="loginErr" id="err"></div>
-      <div class="loginHint">آدرس سرور در برنامه مدیر، صفحه «شبکه و ایستگاه‌ها» نوشته شده است.</div>
+      <div class="warnBox hidden" id="trust" style="margin-top:12px">شناسه امنیتی سرور عوض شده. این یعنی یا کمپیوتر مدیر دوباره نصب شده، یا کمپیوتر دیگری خود را سرور نشان می‌دهد. <button class="btn sm dangerText" id="trustBtn" type="button" style="margin-top:6px">اعتماد به سرور جدید</button></div>
+      <div class="loginHint" id="pin"></div>
+      <div class="loginHint">آدرس سرور و شناسه امنیتی آن در برنامه مدیر، صفحه «سیستم و امنیت ← کمپیوترهای مجاز» نوشته شده است.</div>
     </div>
   </div>
   <script src="js/connect.js"></script>

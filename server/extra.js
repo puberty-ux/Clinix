@@ -688,7 +688,9 @@ function registerExtra({ route, need, db, ops, audit, bus, dataDir, ROLES, UserE
       (SELECT MAX(IFNULL(t.tat_hours, 24)) FROM lab_request_items i JOIN lab_tests t ON t.id=i.test_id WHERE i.request_id=r.id) tat_hours
       FROM lab_requests r JOIN patients p ON p.id=r.patient_id WHERE r.date BETWEEN ? AND ? AND r.status NOT IN ('cancelled') ORDER BY r.id DESC`, [from, to]);
   });
-  const verifyKey = (code) => crypto.createHmac('sha256', String(setting('server_id', 'acdb'))).update(String(code)).digest('hex').slice(0, 8).toUpperCase();
+  // v1.9: signed with a secret that never leaves the server (the old key used the server ID, which is broadcast on the network)
+  const verifyKey = (code) => crypto.createHmac('sha256', String(setting('report_secret', '') || setting('server_id', 'acdb'))).update(String(code)).digest('hex').slice(0, 8).toUpperCase();
+  const legacyKey = (code) => crypto.createHmac('sha256', String(setting('server_id', 'acdb'))).update(String(code)).digest('hex').slice(0, 8).toUpperCase();
   route('GET', '/api/lab/verify-key/:code', ({ user, params }) => { need(user, 'lab', 'doctor', 'reception'); return verifyKey(decodeURIComponent(params.code)); });
   route('GET', '/api/verify', ({ user, query }) => {
     need(user, ...ROLES);
@@ -697,7 +699,7 @@ function registerExtra({ route, need, db, ops, audit, bus, dataDir, ROLES, UserE
     const code = m[1], key = m[2] || null;
     const r = db.get('SELECT r.*, p.full_name, p.father_name, p.code patient_code FROM lab_requests r JOIN patients p ON p.id=r.patient_id WHERE r.lab_code=?', [code]);
     if (!r) return { found: false, code };
-    return { found: true, code, key_ok: key ? key === verifyKey(code) : null, request: { id: r.id, lab_code: r.lab_code, date: r.date, status: r.status, full_name: r.full_name, father_name: r.father_name, patient_code: r.patient_code, approved_at: r.approved_at },
+    return { found: true, code, key_ok: key ? key === verifyKey(code) : null, legacy_key: !!key && key !== verifyKey(code) && key === legacyKey(code), request: { id: r.id, lab_code: r.lab_code, date: r.date, status: r.status, full_name: r.full_name, father_name: r.father_name, patient_code: r.patient_code, approved_at: r.approved_at },
       tests: db.all('SELECT t.code, t.name, x.value, x.flag, x.unit FROM lab_results x JOIN lab_tests t ON t.id=x.test_id WHERE x.request_id=? ORDER BY t.code', [r.id]) };
   });
 

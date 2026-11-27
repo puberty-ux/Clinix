@@ -1,7 +1,7 @@
 {
   "name": "advanced-clinical-database",
   "productName": "Clinic Admin",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Networked clinic management system (Persian): Admin/server, Stock & accounts, Reception, Doctor, Pharmacy and Laboratory stations sharing one SQLite database over the local network.",
   "main": "main.js",
   "station": "admin",
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "server": "node server/standalone.js",
-    "test": "node scripts/selftest.js",
+    "test": "node scripts/selftest.js && node scripts/securitytest.js",
     "ui-test": "node scripts/ui-test.js",
     "start:admin": "electron . --station=admin",
     "start:stock": "electron . --station=stock",

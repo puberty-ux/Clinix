@@ -51,6 +51,7 @@ const norm = (s) => txt(s).replace(/\s+/g, ' ').replace(/ي/g, 'ی').replace(/ك
 function sheetRows(wb, nameTest) {
   const name = wb.SheetNames.find(n => nameTest(norm(n)));
   if (!name) return null;
+  if (wb.rows) return wb.rows[name];   // already read safely in a worker (xlsx-safe.js)
   return XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false });
 }
 // header row → column index finder
@@ -71,7 +72,7 @@ function initialContext(rows, col) {
 }
 
 function importWorkbook(db, ops, buffer, user, opts = {}) {
-  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+  const wb = buffer && buffer.rows ? buffer : XLSX.read(buffer, { type: 'buffer', cellDates: true });
   const sum = { purchases: 0, expenses: 0, daily: 0, withdrawals: 0, medicines: 0, skipped: 0, sheets: [] };
   const exists = (sql, p) => !!db.get(sql, p);
   db.transaction(() => {

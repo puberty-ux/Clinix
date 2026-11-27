@@ -27,6 +27,21 @@ flowchart TB
 
 Every station has light / dark / automatic mode and its own colour (Admin → settings → station colours, or *this computer*).
 
+**New in v1.9 — every station is really separate, and the network is secure**
+
+- **Approved computers:** every station computer (and any browser) is approved once by the admin. The station shows a 6-digit code; the admin types it in *سیستم و امنیت ← کمپیوترهای مجاز*. From then on the **server** decides which station that computer is — the program cannot claim another one. The admin can rename a computer, move it to another section or remove its access (it is disconnected at once).
+- **The admin account opens only in the Admin program on the server PC.** Admin user name and password are refused on every other computer, including in a browser. A station program installed on the server PC needs approval too.
+- **HTTPS:** all traffic between the stations and the server is encrypted with the clinic server's own certificate (created on the first start, kept in `data/tls`). Each station remembers the server's security ID (shown on both screens while approving) and refuses any other computer that pretends to be the server. If the Admin PC is reinstalled, the stations ask before trusting the new server.
+- **A login only works on the computer where it was made** — a copied token is useless elsewhere. Login tokens are stored hashed.
+- **Passwords:** admin/1234 and every password that breaks the rules (admin: 8+ characters and not only digits; others: 6+; no 1234, 1111, user name…) must be changed before anything else works — checked by the server, not only on screen.
+- **Encrypted backups:** daily, manual, USB and downloaded backups are encrypted (AES-256-GCM). Old backups on the server PC are encrypted on the first start. Admin → Backup → «نمایش کد بازیابی» shows the recovery code needed to restore on another computer — write it on paper.
+- **Lab report QR** is signed with a secret that never leaves the server (the old key could be forged by anyone on the network). Reports printed before 1.9 are shown as "old key".
+- «No finance» users are now blocked by the server (profit reports refused, profit and cost removed from other reports).
+- Fixed: patient names were inserted as HTML in the Ctrl+K search; no cross-site (CORS) access; security headers; the station window cannot open other sites; developer tools (F12) only when running from source; Excel files are read in an isolated worker with time and memory limits.
+- **Installers:** `…-Setup-1.9.0.exe` for Windows 10/11 (current, supported Electron) and `…-Setup-1.9.0-Win7.exe` for Windows 7/8.
+
+**Updating to 1.9:** update the Admin program first, then every station. On each station press «درخواست تأیید» and type its code in the Admin program. Everyone signs in once more, and users with simple passwords choose a new one.
+
 **New in v1.8 — a cleaner admin panel**
 
 - The admin menu went from 30 pages to 11, in two groups:
@@ -94,8 +109,8 @@ Numbers can be typed without the prefix (e.g. `12` opens `RX-00012`) and every r
 1. Download the installers from the latest successful run in **[Actions](../../actions)** (artifacts *Clinic-Admin*, *Clinic-Stock*…), or from **Releases** after pushing a version tag (`git tag v1.0.1 && git push origin v1.0.1`). Each works on Windows 7, 8, 10 and 11, 32- and 64-bit.
 2. On the main computer install **Clinic-Admin-Setup** and open it. First login: `admin` / `1234` (you will be asked to change it). If Windows Firewall asks, click **Allow**.
 3. In Admin → *کاربران و دسترسی* create a user for each station (reception, doctors — linked to their doctor profile —, pharmacy, stock, lab).
-4. On every other computer install the program of that department. It finds the Admin PC on the network automatically; otherwise type the address shown in Admin → *شبکه و ایستگاه‌ها* (e.g. `192.168.1.10:8750`).
-5. Any device on the network can also open the system in a browser: `http://<admin-ip>:8750/?station=pharmacy`.
+4. On every other computer install the program of that department, pick the Admin PC on the connect screen (or type its address, e.g. `192.168.1.10:8750`), press «درخواست تأیید» and type the 6-digit code in Admin → *سیستم و امنیت ← کمپیوترهای مجاز*.
+5. A browser can be used too (`https://<admin-ip>:8750`): it asks for approval in the same way and is then locked to one station.
 
 The database is `clinic.sqlite` in the Admin PC's app-data folder (`%APPDATA%\Clinic Admin\data`); a backup is made every day (keeps 30) and can be downloaded/restored from *پشتیبان دیتابیس*.
 Import the old Excel book (`Database.xlsx`: sheets *stock*, *مصارف*, *حسابات ماهوار دواخانه*, *Medicines*) from Stock → *ورود اطلاعات از اکسل*.
@@ -115,7 +130,7 @@ Import the old Excel book (`Database.xlsx`: sheets *stock*, *مصارف*, *حس�
 - Electron 22 (last version supporting Windows 7), one code base, six station builds (`scripts/build-station.js`, GitHub Actions builds all installers).
 - Server (`server/`): Node HTTP + JSON API with per-role permissions, Server-Sent Events for live updates, UDP broadcast for auto-discovery, SQLite via sql.js (no native modules), atomic saves, daily backups, audit log. Can also run headless: `npm run server`.
 - UI (`renderer/`): plain HTML/CSS/JS served by the server, Persian RTL, solar (حمل، ثور…) calendar and date picker, Chart.js, Vazirmatn & Noto Nastaliq fonts.
-- Tests: `npm test` (full API workflow, incl. v1.7 merge / lockout / sessions / health), `npm run demo -- ./data` (demo data), `scripts/ui_test.py` / `ui_flow.py` / `ui_flow2.py` / `ui_flow3.py` (Playwright).
+- Tests: `npm test` — `scripts/selftest.js` (full API workflow) and `scripts/securitytest.js` (approved computers, HTTPS, server-decided stations, passwords, encrypted backups), `npm run demo -- ./data` (demo data), `scripts/ui_test.py` / `ui_flow.py` / `ui_flow2.py` / `ui_flow3.py` (Playwright).
 - Waiting-room display: `http://<admin-ip>:8750/display.html` on any TV / browser (or the button in reception).
 - Database upgrades itself on start (schema v3: cashier, deposits, beds, lab materials, departments, schedules, reception types, referrers, kits); old data is kept.
 

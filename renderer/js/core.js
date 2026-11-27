@@ -71,7 +71,8 @@ const API = {
     } catch (e) { throw new Error('ارتباط با سرور (کمپیوتر مدیر) قطع است. شبکه را بررسی کنید.'); }
     let j; try { j = await r.json(); } catch (_) { throw new Error('پاسخ نامعتبر از سرور (' + r.status + ')'); }
     if (r.status === 401 && App.user) { onSessionLost(); }
-    if (!j.ok) throw new Error(j.error || 'خطا');
+    if (!j.ok && j.code === 'unpaired' && App.user) { setTimeout(() => location.reload(), 1500); }   // this computer was removed by the admin
+    if (!j.ok) { const e = new Error(j.error || 'خطا'); e.code = j.code; e.status = r.status; throw e; }
     return j.data;
   },
   get(url, q) { const qs = q ? '?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString() : ''; return this.req('GET', url + qs); },

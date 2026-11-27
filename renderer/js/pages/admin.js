@@ -341,7 +341,7 @@ Pages.backup = {
     actions(view, {
       now: async () => { const f = await API.post('/api/backups/now'); toast('پشتیبان گرفته شد: ' + f, 'good'); load(); },
       restore: (b) => restore({ name: b.dataset.name }),
-      up: async () => { const f = await pickFile('.sqlite,.db'); if (f) restore({ data: await fileToBase64(f) }); }
+      up: async () => { const f = await pickFile('.sqlite,.db,.enc'); if (f) restore({ data: await fileToBase64(f) }); }
     });
     await load();
   }

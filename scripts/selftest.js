@@ -20,7 +20,9 @@ const ok = (m) => console.log('  ✓', m);
 
 const r2 = (x) => Math.round(Number(x) * 100) / 100;
 (async () => {
-  srv = await createServer({ dataDir: dir, port: 0 + 8790, discovery: false, log: () => { } });
+  // localStation 'any' + no forced password change: the original workflow tests run as before from this PC;
+  // the v1.9 rules (approved computers, HTTPS, passwords) are tested in scripts/securitytest.js
+  srv = await createServer({ dataDir: dir, port: 0 + 8790, discovery: false, log: () => { }, localStation: 'any', enforcePasswordChange: false });
   base = `http://127.0.0.1:${srv.port}`;
   console.log('server', base, dir);
   const A = await login('admin', '1234', 'admin');
@@ -276,9 +278,10 @@ const r2 = (x) => Math.round(Number(x) * 100) / 100;
   await assert.rejects(call(L, 'GET', '/api/me'), /وارد شوید/); ok('admin signs a computer out');
   await assert.rejects(call(R, 'GET', '/api/sessions'), /دسترسی/); ok('only the admin sees sessions');
   await call(A, 'POST', '/api/settings', { session_idle_days: '1' });
-  srv.db.run("INSERT INTO sessions(token, user_id, station, last_seen, created_at) SELECT 'old-session-token', id, 'doctor', datetime('now','localtime','-3 days'), datetime('now','localtime','-3 days') FROM users WHERE username='dr'");
+  const oldSid = require('crypto').createHash('sha256').update('old-session-token').digest('hex');
+  srv.db.run("INSERT INTO sessions(token, user_id, station, device_id, last_seen, created_at) SELECT '" + oldSid + "', id, 'doctor', 'local', datetime('now','localtime','-3 days'), datetime('now','localtime','-3 days') FROM users WHERE username='dr'");
   await assert.rejects(call('old-session-token', 'GET', '/api/me'), /وارد شوید/);
-  assert.equal(srv.db.scalar("SELECT COUNT(*) FROM sessions WHERE token='old-session-token'"), 0); ok('a session idle longer than the limit is closed');
+  assert.equal(srv.db.scalar("SELECT COUNT(*) FROM sessions WHERE token=?", [oldSid]), 0); ok('a session idle longer than the limit is closed');
   await call(D, 'GET', '/api/me'); ok('a session in use stays open');
   const hl = await call(A, 'GET', '/api/system/health');
   assert.ok(hl.checks.find(c => c.key === 'integrity').level === 'good'); assert.ok(hl.checks.find(c => c.key === 'weak_pw').level === 'bad');
