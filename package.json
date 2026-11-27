@@ -29,10 +29,10 @@
     "electron": "22.3.27",
     "electron-builder": "^26.0.0"
   },
-  "homepage": "https://github.com/mostafaaabedia-tech/Advanced-Clinical-Database",
+  "homepage": "https://github.com/puberty-ux/clinix",
   "repository": {
     "type": "git",
-    "url": "https://github.com/mostafaaabedia-tech/Advanced-Clinical-Database.git"
+    "url": "https://github.com/puberty-ux/clinix.git"
   },
   "build": {
     "appId": "af.clinic.acdb.admin",
