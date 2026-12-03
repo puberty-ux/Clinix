@@ -329,7 +329,7 @@ Pages.backup = {
     view.innerHTML = `<div class="pageHead"><div><h1>پشتیبان دیتابیس</h1><p>دیتابیس روی همین کمپیوتر (سرور) ذخیره است. هر روز خودکار پشتیبان گرفته می‌شود. یک کاپی را در فلش یا جای دیگر هم نگه دارید.</p></div>
       <div class="toolbar"><button class="btn primary" data-act="now">${icon('database')} پشتیبان همین حالا</button><a class="btn" id="dl" href="#">${icon('download')} دانلود فایل دیتابیس</a><button class="btn dangerText" data-act="up">${icon('upload')} بازگردانی از فایل…</button></div></div>
       <div class="card"><div class="tableWrap"><table class="t"><thead><tr><th>فایل</th><th>اندازه</th><th>زمان</th><th></th></tr></thead><tbody id="bB"></tbody></table></div></div>`;
-    $('#dl', view).onclick = (e) => { e.preventDefault(); const a = document.createElement('a'); a.href = '/api/backup/download?token=' + encodeURIComponent(API.token); a.download = ''; document.body.appendChild(a); a.click(); a.remove(); };
+    $('#dl', view).onclick = async (e) => { e.preventDefault(); const a = document.createElement('a'); a.href = '/api/backup/download?ticket=' + encodeURIComponent(await ticket()); a.download = ''; document.body.appendChild(a); a.click(); a.remove(); };
     const load = async () => {
       const rows = await API.get('/api/backups');
       $('#bB', view).innerHTML = rows.map(b => `<tr><td class="ltr">${esc(b.name)}</td><td>${(b.size / 1024).toFixed(0)} KB</td><td>${fmtDateTime(b.at)}</td><td><button class="btn sm dangerText" data-act="restore" data-name="${esc(b.name)}">بازگردانی</button></td></tr>`).join('') || emptyRow(4);

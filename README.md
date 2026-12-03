@@ -27,6 +27,16 @@ flowchart TB
 
 Every station has light / dark / automatic mode and its own colour (Admin → settings → station colours, or *this computer*).
 
+**New in v1.11 — audit: phones, memory, database, Stock separation, Google Drive**
+
+- **Google Drive:** every build uploads the installers automatically to *My Drive / clinical database / Windows 10-11* and */ Windows 7-8* and moves the previous version to the Drive trash. One-time setup: [docs/GOOGLE-DRIVE-SETUP.md](docs/GOOGLE-DRIVE-SETUP.md).
+- **Stock station (انبار و حسابات):** keeps all money and stock, but no patient medical data any more — the patient list, prescriptions, patient files, lab results and report verification are closed for it, and medical fields (tests, diagnoses, allergies, notes, weight…) are removed from everything it receives. Names and amounts on money lists stay. Enforced by the server.
+- **Database:** the Windows 10/11 build uses the built-in on-disk SQLite engine when its Electron has it (checked on every build); otherwise — and on Windows 7 — the database is now written in batches (after 1.5 s of quiet, at most every 5 s) instead of after every single change. Both engines use the same file, so a clinic can switch builds.
+- **Phones and tablets:** the menu slides in from the side, the top bar is compact, pages are one column, dialogs fill the screen, bigger touch targets. Checked on every page of every station at 1366, 1024, 820 and 390 px.
+- **2 GB computers:** station programs on PCs with ≤ 3 GB RAM switch off the GPU process, cap page memory and unused Chromium features; long tables show 300 rows at a time; no blur or endless animations there.
+- **Security:** the login token never travels in a web address any more (short-lived tickets for live updates and downloads, bound to the computer); requests before login are limited to 64 KB; dialogs keep keyboard focus inside and are named for screen readers; icon buttons have labels; visible keyboard focus everywhere.
+- **Fixes:** two dialogs left a keyboard listener behind every time they were re-opened; menu counters and busy buttons repainted the screen continuously.
+
 **New in v1.10 — قرضه‌ها (medicine debts)**
 
 - A new page **«قرضه‌ها»** (pharmacy and reception menus; for the admin a tab of «صندوق و حسابات») with two parts: **پرسونل** (staff) and **مریضان** (patients). For each person: total taken, paid, discount given, debt left and how old the oldest debt is.

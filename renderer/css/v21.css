@@ -1,0 +1,105 @@
+/* v1.11: phone & tablet layout, keyboard focus, lighter animations, low-memory look */
+
+/* ---------------------------------------------------------------- keyboard focus: always visible, never on mouse clicks */
+.btn:focus-visible, button:focus-visible, a:focus-visible, .navItem:focus-visible, [tabindex]:focus-visible, .tabs > button:focus-visible, .segBtns > button:focus-visible {
+  outline: 2px solid var(--brand-2, #1769aa); outline-offset: 2px;
+}
+#topbar .topBtn:focus-visible, #topbar input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.btn:disabled, button:disabled { cursor: not-allowed; }
+.btn:not(:disabled):active { filter: brightness(.96); }
+
+/* ---------------------------------------------------------------- animations: only transform / opacity */
+/* the menu counter pulse was a box-shadow animated forever (repaints every frame); now a ring that only scales and
+   fades, and it stops after a few beats */
+html[data-ui="simple"] .navItem .cnt:not(.hidden) { animation: none; position: relative; }
+html[data-ui="simple"] .navItem .cnt:not(.hidden)::after { content: ''; position: absolute; inset: -3px; border-radius: inherit; border: 2px solid var(--bad); opacity: 0; pointer-events: none; animation: v21Ring 2s ease-out 4; }
+@keyframes v21Ring { 0% { transform: scale(.85); opacity: .55; } 70%, 100% { transform: scale(1.35); opacity: 0; } }
+/* busy buttons: a light band slides across (transform) instead of moving the background */
+html[data-ui="simple"] .btn.busy { animation: none; background-image: none; position: relative; overflow: hidden; }
+html[data-ui="simple"] .btn.busy::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .35), transparent); transform: translateX(-100%); animation: v21Sweep 1s linear infinite; pointer-events: none; }
+@keyframes v21Sweep { to { transform: translateX(100%); } }
+.progress > div { transition: none; }
+/* a dialog closing while it still opens never stays half-visible */
+.modalBack, .modal { will-change: auto; }
+
+/* ---------------------------------------------------------------- low-memory computers (≤ 2 GB): the light look */
+html[data-lowmem="1"] .modalBack { backdrop-filter: none !important; }
+html[data-lowmem="1"] #view > *, html[data-lowmem="1"] .grid > .kpi, html[data-lowmem="1"] .staffBoard > .staffCard { animation: none !important; }
+html[data-lowmem="1"] .kpi:hover, html[data-lowmem="1"] .staffCard:hover, html[data-lowmem="1"] .docTile:hover, html[data-lowmem="1"] .btn:hover { box-shadow: none !important; transform: none !important; }
+html[data-lowmem="1"] .card, html[data-lowmem="1"] .kpi, html[data-lowmem="1"] .modal { box-shadow: 0 1px 2px rgba(15, 23, 42, .08) !important; }
+
+/* long tables: "show more" row */
+tr.moreRow td { text-align: center; padding: 10px !important; background: var(--surface-2) !important; }
+
+/* ---------------------------------------------------------------- tablets (≤ 1024 px) */
+.hdrEditWrap, .hdrEdit { max-width: 100%; }
+@media (max-width: 1024px) {
+  .hdrEdit { overflow-x: auto; }
+  .card:has(> #hdPaper), .card:has(> .hdrPaper) { overflow-x: auto; }   /* the A4 header editor keeps its real size and scrolls */
+  #view .tableWrap { -webkit-overflow-scrolling: touch; }
+}
+
+/* ---------------------------------------------------------------- phones (≤ 760 px): one column, menu slides in */
+#navBack { display: none; }
+@media (max-width: 760px) {
+  html, body { overflow-x: hidden; }
+  #app, html.navMini #app { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: 54px minmax(0, 1fr); height: 100dvh; }
+  /* top bar: menu, logo, search; the rest only as small icons */
+  #topbar { gap: 6px; padding: 0 8px; min-width: 0; }
+  .brand { min-width: 0; gap: 6px; flex: 0 1 auto; }
+  .brand > div:last-child { display: none; }
+  .brandIcon { width: 32px; height: 32px; }
+  .topSearch { flex: 1 1 auto; min-width: 0; max-width: none; }
+  #topbar .topSearch input { padding: 8px 34px 8px 8px; font-size: 14px; }
+  .topRight { gap: 6px; flex: 0 0 auto; }
+  .clock, #userChip > div:last-child, #netState > span { display: none !important; }
+  .topBtn { padding: 6px 8px; }
+  #logoutBtn { font-size: 12px; }
+  #globalResults { position: fixed; inset: 56px 8px auto 8px; max-height: 70dvh; overflow: auto; }
+  /* the menu: a drawer from the right */
+  #sidebar { position: fixed; top: 54px; bottom: 0; right: 0; width: min(300px, 86vw); z-index: 35; transform: translateX(105%); transition: transform .22s cubic-bezier(.2, .8, .2, 1); box-shadow: -12px 0 30px rgba(15, 23, 42, .18); }
+  html.navOpen #sidebar { transform: none; }
+  html.navOpen #navBack { display: block; position: fixed; inset: 54px 0 0 0; background: rgba(15, 23, 42, .35); z-index: 34; animation: v14Fade .15s ease both; }
+  html.navMini #sidebar .navLbl, html.navMini #sidebar .navGroup { display: revert !important; }
+  /* page content */
+  #view { padding: 12px 10px 60px !important; min-width: 0; }
+  .pageHead { gap: 8px; }
+  .pageHead h1 { font-size: 18px; }
+  .pageHead .toolbar, .toolbar { width: 100%; }
+  .toolbar > .btn, .toolbar > .codeEntry, .toolbar > select { flex: 1 1 auto; }
+  .codeEntry { display: flex; width: 100%; min-width: 0; }
+  .codeEntry input { min-width: 0; width: auto !important; flex: 1 1 auto; }
+  .g2, .g3, .g4, .g5, .g-21, .g-12, .grid.g2, .grid.g3, .grid.g4, .grid.g5, .grid.g-21, .grid.g-12,
+  .posGrid, .encGrid, .cashGrid, .recGrid, .v17Pair { grid-template-columns: minmax(0, 1fr) !important; }
+  .formGrid { grid-template-columns: minmax(0, 1fr) !important; }
+  .formGrid .span2 { grid-column: auto; }
+  .filterBar { flex-wrap: wrap; }
+  .filterBar > .field, .filterBar > label { flex: 1 1 140px; min-width: 0; }
+  #view input, #view select, #view textarea, .modal input, .modal select, .modal textarea { max-width: 100%; min-width: 0; }
+  #view [style*="width:3"], #view [style*="width: 3"], #view [style*="min-width:3"], #view [style*="min-width: 3"] { width: 100% !important; min-width: 0 !important; }
+  .searchBox { min-width: 0 !important; width: 100%; }
+  .card { padding: 12px; min-width: 0; overflow-x: auto; }   /* a wide table that is not in .tableWrap scrolls inside its card */
+  .filterBar .field, .filterBar .field.grow { min-width: 0 !important; }
+  .filterBar .field input, .filterBar .field select { width: 100% !important; }
+  .cardHead { flex-wrap: wrap; gap: 8px; }
+  .kpi { min-width: 0; }
+  .kpi .val { font-size: clamp(17px, 6vw, 24px); white-space: normal; overflow-wrap: anywhere; }
+  .tabs { max-width: 100%; }
+  .tableWrap { max-width: 100%; }
+  table.t { font-size: 12.5px; }
+  .sum { flex-wrap: wrap; gap: 6px 14px; }
+  .bar { flex-wrap: wrap; }
+  .billCard { flex-wrap: wrap; }
+  .billCard .grow { flex: 1 1 100%; }
+  /* dialogs fill the phone */
+  .modalBack { padding: 8px; place-items: end center; }
+  .modal, .modal.wide, .modal.xwide { width: 100% !important; max-height: calc(100dvh - 16px); border-radius: 14px; }
+  .modalFoot { flex-wrap: wrap; }
+  .modalFoot .btn { flex: 1 1 auto; justify-content: center; }
+  /* fingers need bigger targets */
+  .btn, .navItem, .tabs > button, .segBtns > button { min-height: 40px; }
+  .btn.sm { min-height: 34px; }
+  #toasts { left: 8px; right: 8px; bottom: 10px; }
+  .toast { max-width: none; }
+}
+@media print { #navBack { display: none !important; } }

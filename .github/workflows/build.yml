@@ -9,11 +9,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Node 20 has no built-in SQLite → the sql.js engine (as on Windows 7); Node 22 → the native on-disk engine
+        node: [20, 22]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
@@ -38,6 +43,14 @@ jobs:
         if: matrix.flavor == 'modern'
         shell: bash
         run: npm install --no-save electron@44
+      - name: Database engine inside this Electron (runs the full test suite with Electron's own Node)
+        if: matrix.station == 'admin'
+        shell: bash
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+        run: |
+          npx electron -e "try { require('node:sqlite'); console.log('Electron ' + process.versions.electron + ': built-in SQLite available → native engine') } catch (e) { console.log('Electron ' + process.versions.electron + ': no built-in SQLite → sql.js engine') }"
+          npx electron scripts/selftest.js
       - name: Build installer
         shell: bash
         run: |
@@ -59,6 +72,29 @@ jobs:
           name: Clinic-${{ matrix.station }}-${{ matrix.flavor }}
           path: dist/*.exe
           if-no-files-found: error
+
+  # every build of main (and every version tag) replaces the installers in Google Drive «clinical database»
+  drive:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    concurrency:
+      group: drive-upload
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Upload to Google Drive
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: node scripts/drive-upload.js out "$(node -p "require('./package.json').version")"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

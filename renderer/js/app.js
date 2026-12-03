@@ -79,7 +79,7 @@ const NAV = [
   ['lab-sales', 'فروش لابراتوار', 'chart', ['lab'], 'lab'],
   ['lab-qc', 'کنترل کیفیت (QC) و بحرانی‌ها', 'shield', ['lab'], 'lab'],
   ['lab-tat', 'زمان جوابدهی (TAT)', 'clock', ['lab', 'reception'], 'lab'],
-  ['verify', 'تأیید اصالت راپور', 'check', ['lab', 'doctor', 'reception', 'pharmacy', 'stock'], 'lab'],
+  ['verify', 'تأیید اصالت راپور', 'check', ['lab', 'doctor', 'reception', 'pharmacy'], 'lab'],
 
   ['local', 'تنظیمات این کمپیوتر', 'settings', ALL_ROLES, 'local']
 ];
@@ -192,13 +192,13 @@ async function startSession() {
 }
 function onSessionLost() {
   if (!App.user) return;
-  App.user = null; API.setToken(''); try { evtSource && evtSource.close(); } catch (_) { }
+  App.user = null; API.setToken(''); disconnectEvents();
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
   $('#loginErr').textContent = 'جلسه شما پایان یافت؛ دوباره وارد شوید.';
 }
 async function logout() {
   try { await API.post('/api/logout'); } catch (_) { }
-  App.user = null; API.setToken(''); try { evtSource && evtSource.close(); } catch (_) { }
+  App.user = null; API.setToken(''); disconnectEvents();
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
   $('#loginPass').value = ''; $('#loginPass').focus();
 }
@@ -318,7 +318,7 @@ const globalSearch = debounce(async () => {
       const r = await API.list('lab_requests', { q: up.replace(/^L(B)?-?/, ''), limit: 5 });
       r.filter(x => x.lab_code.includes(up.replace(/^LB-?/, ''))).forEach(x => out.push({ code: x.lab_code, text: `آزمایش — ${esc(x.full_name)}`, extra: statusPill(LAB_STATUS, x.status), go: () => role === 'doctor' ? openPatientFile(x.patient_id) : openLabWork(x.id) }));
     }
-    const ps = await API.list('patients', { q, limit: 10 });
+    const ps = App.user.role === 'stock' ? [] : await API.list('patients', { q, limit: 10 });   // the stock station has no patient list
     ps.forEach(p => out.push({ code: p.code, text: `${esc(p.full_name)} <small class="muted">ولد ${esc(p.father_name || '—')}</small>`, extra: `<small class="muted ltr">${esc(p.phone || '')}</small>`,
       go: () => isRole('doctor') ? openPatientFile(p.id) : isRole('reception') ? go('reception', { patient_id: p.id }) : isRole('lab') ? go('lab-walkin', { patient_id: p.id }) : openPatientBasic(p.id) }));
   } catch (e) { console.warn(e); }

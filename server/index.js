@@ -118,11 +118,26 @@ async function createServer(opts = {}) {
   }
   const UNPAIRED = 'این کمپیوتر هنوز توسط مدیر تأیید نشده. صفحه اصلی برنامه را باز کنید و «درخواست تأیید» بزنید.';
 
+  // short-lived tickets replace the login token in web addresses (live updates, file downloads): a ticket only
+  // works for those few addresses, from the same computer, for a few minutes — the real token never appears in a URL
+  const tickets = new Map();   // ticket → { sid, ip, exp }
+  const TICKET_PATHS = /^\/api\/(events|backup\/download|patient-docs\/file\/\d+)$/;
+  function newTicket(user, req) {
+    const now = Date.now();
+    if (tickets.size > 2000) for (const [k, t] of tickets) if (t.exp < now) tickets.delete(k);
+    const t = sec.randomHex(24); tickets.set(t, { sid: user.sid, ip: clientIp(req), exp: now + 10 * 60 * 1000 }); return t;
+  }
   function authUser(req, url) {
     const h = req.headers.authorization || '';
-    const token = h.startsWith('Bearer ') ? h.slice(7) : (url.searchParams.get('token') || '');
-    if (!token || token.length > 200) return null;
-    const sid = sec.sha256(token);
+    let token = h.startsWith('Bearer ') ? h.slice(7) : '';
+    let sid = null;
+    if (token) { if (token.length > 200) return null; sid = sec.sha256(token); }
+    else {
+      const tk = url.searchParams.get('ticket') || '';
+      const t = tk && TICKET_PATHS.test(url.pathname) ? tickets.get(tk) : null;
+      if (!t || t.exp < Date.now() || t.ip !== clientIp(req)) return null;
+      sid = t.sid;
+    }
     let s = sessionCache.get(sid);
     if (!s) {
       const row = db.get('SELECT s.*, u.active FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', [sid]);
@@ -139,7 +154,7 @@ async function createServer(opts = {}) {
     if (now - (s.written || 0) > SEEN_WRITE_MS) { s.written = now; db.run('UPDATE sessions SET last_seen=? WHERE token=?', [ops.nowStr(), sid]); }
     const u = db.get('SELECT * FROM users WHERE id=? AND active=1', [s.user_id]);
     if (!u) { sessionCache.delete(sid); return null; }
-    const pu = db.publicUser(u); pu.station = s.station; pu.token = token; pu.sid = sid; pu.device_id = s.device_id;
+    const pu = db.publicUser(u); pu.station = s.station; pu.sid = sid; pu.device_id = s.device_id;
     return pu;
   }
   // close sessions that were idle too long (also the ones never used again after a crash)
@@ -215,9 +230,11 @@ async function createServer(opts = {}) {
   const publicSettings = () => { const s = db.allSettings(); for (const k of PUBLIC_SETTINGS_DENY) delete s[k]; return s; };
   function readBody(req, limit = 40 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
-      const chunks = []; let size = 0;
-      req.on('data', c => { size += c.length; if (size > limit) { reject(new UserError('فایل خیلی بزرگ است')); req.destroy(); } else chunks.push(c); });
-      req.on('end', () => { const raw = Buffer.concat(chunks).toString('utf8'); if (!raw) return resolve({}); try { resolve(JSON.parse(raw)); } catch (e) { reject(new UserError('Invalid JSON')); } });
+      const chunks = []; let size = 0, over = false;
+      // too big: answer 413 and stop keeping the data (the rest is read and thrown away, so the answer arrives)
+      if (Number(req.headers['content-length']) > limit) { over = true; reject(Object.assign(new UserError('درخواست / فایل خیلی بزرگ است'), { status: 413 })); req.resume(); return; }
+      req.on('data', c => { if (over) return; size += c.length; if (size > limit) { over = true; chunks.length = 0; reject(Object.assign(new UserError('درخواست / فایل خیلی بزرگ است'), { status: 413 })); } else chunks.push(c); });
+      req.on('end', () => { if (over) return; const raw = Buffer.concat(chunks).toString('utf8'); if (!raw) return resolve({}); try { resolve(JSON.parse(raw)); } catch (e) { reject(new UserError('Invalid JSON')); } });
       req.on('error', reject);
     });
   }
@@ -236,8 +253,26 @@ async function createServer(opts = {}) {
 
   // ---------------- request rules (v1.9) ----------------
   const OPEN_API = new Set(['/api/ping', '/api/device', '/api/pair/start', '/api/pair/status']);
-  const MUST_CHANGE_OK = new Set(['/api/me', '/api/bootstrap', '/api/change-password', '/api/logout', '/api/ping', '/api/device']);
+  const MUST_CHANGE_OK = new Set(['/api/me', '/api/bootstrap', '/api/change-password', '/api/logout', '/api/ping', '/api/device']);   // (no tickets: no live updates before the change)
   const FINANCE_BLOCK = new Set(['/api/reports/medicine-sales', '/api/reports/compare', '/api/reports/suppliers']);
+  // the Stock station (انبار و حسابات) keeps all money and stock, but no patient medical data:
+  // these routes are closed for it, and medical fields are removed from everything else it receives
+  const STOCK_CLOSED = [/^\/api\/(rx|lab\/req|lab\/results|lab\/history|lab\/repeat-check|lab\/critical-calls?|lab\/referrals|lab\/walkin|lab\/refer)(\/|$)/,
+    /^\/api\/(patient-file|patient-docs|patient-growth|patient-basic|encounter|encounter-by-visit|vaccinations|certificates|reminders|patients|verify)(\/|$)/,
+    /^\/api\/(list|get|save|delete)\/(patients|prescriptions|prescription_items|encounters|rx_templates)(\/|$)/];
+  const MEDICAL_KEYS = new Set(['blood_group', 'allergies', 'chronic_diseases', 'past_history', 'family_history', 'current_medications', 'diagnosis', 'diagnosis_code',
+    'clinical_notes', 'pregnant', 'fasting', 'sample_flag', 'report_note', 'tests', 'test_count', 'weight', 'height', 'age_text', 'tazkira', 'dose', 'frequency', 'timing', 'duration',
+    'duration_unit', 'rx_note', 'route', 'results', 'complaint', 'vitals', 'emergency_name', 'emergency_phone', 'insurance_no']);
+  const NOTE_KEYS = new Set(['note', 'notes']);   // free-text notes of visits, lab requests and beds may hold medical details
+  // only records that belong to a patient (and everything inside them) lose these fields — catalogs and counts stay
+  const PATIENT_KEYS = ['patient_id', 'full_name', 'patient_code', 'patient_name', 'father_name'];
+  const stripMedical = (v, notes, inPatient = false) => {
+    if (Array.isArray(v)) return v.map(x => stripMedical(x, notes, inPatient));
+    if (!v || typeof v !== 'object' || Buffer.isBuffer(v)) return v;
+    const pat = inPatient || PATIENT_KEYS.some(k => k in v);
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !pat || (!MEDICAL_KEYS.has(k) && !(notes && NOTE_KEYS.has(k)))).map(([k, x]) => [k, stripMedical(x, notes, pat || k === 'patient')]));
+  };
+  const NOTES_OF = /^\/api\/((list|get)\/(visits|lab_requests|admissions)|ipd|cashier\/patient|cashier\/pending|details)(\/|$)/;
   const stripFinance = (v) => Array.isArray(v) ? v.map(stripFinance) : (v && typeof v === 'object') ? Object.fromEntries(Object.entries(v).filter(([k]) => !/profit|cost|margin/i.test(k)).map(([k, x]) => [k, stripFinance(x)])) : v;
 
   // ---------------- API routes ----------------
@@ -274,7 +309,8 @@ async function createServer(opts = {}) {
     db.audit(u, 'login', 'user', u.id, '', { station: station || 'browser', ip: clientIp(req) });
     return { token, user: { ...u, station: station || 'browser' } };
   });
-  route('POST', '/api/logout', ({ user }) => { if (user) dropSession(user.sid); return true; });
+  route('POST', '/api/logout', ({ user }) => { if (user) { dropSession(user.sid); for (const [k, t] of tickets) if (t.sid === user.sid) tickets.delete(k); } return true; });
+  route('POST', '/api/ticket', ({ user, req }) => { if (!user) throw Object.assign(new UserError('لطفاً دوباره وارد شوید'), { status: 401 }); return newTicket(user, req); });
   route('GET', '/api/me', ({ user }) => { need(user, ...ROLES); return user; });
   route('POST', '/api/change-password', ({ user, body, req }) => {
     need(user, ...ROLES);
@@ -595,14 +631,16 @@ async function createServer(opts = {}) {
       if (!r) return send(res, 404, { ok: false, error: 'Not found' });
       try {
         const params = url.pathname.match(r.re).groups || {};
-        const body = req.method === 'POST' ? await readBody(req) : {};
         const user = authUser(req, url);
+        const body = req.method === 'POST' ? await readBody(req, user ? undefined : 64 * 1024) : {};
         // a user who still has to change the password can do nothing else
         if (enforcePw && user && user.must_change && !MUST_CHANGE_OK.has(url.pathname)) return send(res, 403, { ok: false, error: 'اول رمز عبور خود را تغییر دهید.', code: 'must_change' });
         if (user && user.no_finance && FINANCE_BLOCK.has(url.pathname)) return send(res, 403, { ok: false, error: 'دسترسی به گزارش مالی ندارید' });
+        if (user && user.role === 'stock' && STOCK_CLOSED.some(rx => rx.test(url.pathname))) return send(res, 403, { ok: false, error: 'این بخش معلومات طبی مریض است و برای «انبار و حسابات» باز نیست' });
         const query = Object.fromEntries(url.searchParams);
         let data = await r.fn({ req, res, user, params, body, query, url });
         if (user && user.no_finance && url.pathname.startsWith('/api/reports/')) data = stripFinance(data);   // «no finance» users: no profit / cost figures
+        if (user && user.role === 'stock') data = stripMedical(data, NOTES_OF.test(url.pathname));
         return send(res, 200, { ok: true, data });
       } catch (e) {
         if (!(e instanceof UserError)) log('error', req.method, url.pathname, e.stack || e);

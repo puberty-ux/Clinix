@@ -17,6 +17,18 @@ const DEFAULT_PORT = 8750, DISCOVERY_PORT = 41234;
 // developer tools only when running from source (npm start) or with ACDB_DEVTOOLS=1
 const DEVTOOLS = !app.isPackaged || process.env.ACDB_DEVTOOLS === '1';
 
+// v1.11: computers with little memory (≤ 3 GB, e.g. 2 GB station PCs). The screens are simple, so the GPU process
+// is not worth its memory there; the page's JavaScript memory gets a ceiling, and Chromium's extra helper
+// processes and features this program never uses are switched off. ACDB_LOW_MEMORY=1 / 0 forces it on / off.
+const LOW_MEMORY = process.env.ACDB_LOW_MEMORY ? process.env.ACDB_LOW_MEMORY === '1' : os.totalmem() <= 3.2 * 1024 ** 3;
+if (LOW_MEMORY) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
+  app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,CalculateNativeWinOcclusion,MediaRouter,Translate,AutofillServerCommunication');
+  app.commandLine.appendSwitch('renderer-process-limit', '3');
+  app.commandLine.appendSwitch('disk-cache-size', String(32 * 1024 * 1024));
+}
+
 app.setName(`Clinic ${STATION[0].toUpperCase() + STATION.slice(1)}`);
 let win = null, server = null, cfg = {};
 const cfgFile = () => path.join(app.getPath('userData'), 'config.json');
@@ -88,7 +100,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 1100, minHeight: 680, show: false, autoHideMenuBar: true, backgroundColor: '#f4f6f9',
     title: `${STATIONS[STATION]} — سیستم جامع کلینیک`, icon: path.join(__dirname, 'assets', `icon-${STATION}.png`),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: false, devTools: DEVTOOLS, webSecurity: true, additionalArguments: ['--station=' + STATION] }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, spellcheck: false, devTools: DEVTOOLS, webSecurity: true, backgroundThrottling: true, v8CacheOptions: 'code', additionalArguments: ['--station=' + STATION] }
   });
   Menu.setApplicationMenu(null);
   const w = win;

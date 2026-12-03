@@ -139,7 +139,13 @@ async function pair(adminToken, station, from) {
   const files = fs.readdirSync(srv.backupDir); assert.ok(files.length && files.every(f => f.endsWith('.sqlite.enc')));
   const bk = fs.readFileSync(path.join(srv.backupDir, files[0])); assert.ok(sec.isEncrypted(bk)); assert.ok(!bk.includes(Buffer.from('SQLite format')));
   ok(`backups are encrypted (${files.length} file${files.length > 1 ? 's' : ''}, no readable database inside)`);
-  const dl = await call('GET', '/api/backup/download?token=' + A, { plain: true }); assert.ok(sec.isEncrypted(dl.raw)); ok('downloaded backup is encrypted too');
+  assert.notEqual((await call('GET', '/api/backup/download?token=' + A, { plain: true })).status, 200); ok('the login token in a web address is not accepted any more');
+  const tk = await local('POST', '/api/ticket', { token: A });
+  assert.notEqual((await call('GET', '/api/backup/download?ticket=' + tk, { from: '127.0.0.2', cookie: stockCookie })).status, 200);
+  assert.notEqual((await call('GET', '/api/list/patients?ticket=' + tk, { plain: true })).status, 200); ok('a ticket only works from the same computer, and only for downloads / live updates');
+  const dl = await call('GET', '/api/backup/download?ticket=' + tk, { plain: true }); assert.ok(sec.isEncrypted(dl.raw)); ok('downloaded backup (with a ticket) is encrypted too');
+  const big = await call('POST', '/api/login', { from: '127.0.0.4', cookie: stockCookie, body: { username: 'x'.repeat(200 * 1024), password: 'y' } });
+  assert.notEqual(big.status, 200); ok('before login only small requests are read');
   await assert.rejects(local('POST', '/api/backups/recovery-code', { token: A, body: { password: 'wrong' } }), /نادرست/);
   const code = await local('POST', '/api/backups/recovery-code', { token: A, body: { password: 'Clinic#2026' } });
   assert.equal(sec.decrypt(bk, sec.keyFromRecovery(code)).subarray(0, 15).toString(), 'SQLite format 3'); ok('recovery code (asks the password again) opens the backup');

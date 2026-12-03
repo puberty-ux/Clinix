@@ -147,7 +147,7 @@ async function debtPersonDlg(id, after) {
         <label class="swRow"><span><b>حساب باز است</b><small>اگر بسته باشد، فروش به قرض جدید ثبت نمی‌شود</small></span><input type="checkbox" id="psAct" ${p.active ? 'checked' : ''}></label>
         <button class="btn primary" data-a="save">${icon('check', 14)} ذخیره تنظیمات</button></div>
     </div>` });
-  const el = m.el, refresh = () => { m.el.remove(); debtPersonDlg(id, after).catch(errToast); };
+  const el = m.el, refresh = () => { m.remove(); debtPersonDlg(id, after).catch(errToast); };
   el.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-a]')?.dataset.a;
     try {

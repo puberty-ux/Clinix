@@ -84,15 +84,22 @@ const API = {
 };
 
 // ---------------- live events ----------------
-let evtSource = null;
-function connectEvents() {
-  try { evtSource && evtSource.close(); } catch (_) { }
+let evtSource = null, evtRetry = null, evtGen = 0;
+// a ticket for addresses that cannot carry the login header (live updates, downloads, images)
+const ticket = () => API.post('/api/ticket', {});
+async function connectEvents() {
+  const gen = ++evtGen; clearTimeout(evtRetry);
+  try { evtSource && evtSource.close(); } catch (_) { } evtSource = null;
   if (!API.token) return;
-  evtSource = new EventSource(`/api/events?token=${encodeURIComponent(API.token)}&station=${encodeURIComponent(App.station || 'browser')}`);
-  evtSource.addEventListener('msg', (e) => { let m; try { m = JSON.parse(e.data); } catch (_) { return; } setOnline(true); onLiveEvent(m); });
-  evtSource.onopen = () => setOnline(true);
-  evtSource.onerror = () => setOnline(false);
+  let t; try { t = await ticket(); } catch (_) { setOnline(false); evtRetry = setTimeout(() => gen === evtGen && connectEvents(), 5000); return; }
+  if (gen !== evtGen) return;   // logged out or reconnected meanwhile
+  const es = evtSource = new EventSource(`/api/events?ticket=${encodeURIComponent(t)}&station=${encodeURIComponent(App.station || 'browser')}`);
+  es.addEventListener('msg', (e) => { let m; try { m = JSON.parse(e.data); } catch (_) { return; } setOnline(true); onLiveEvent(m); });
+  es.onopen = () => setOnline(true);
+  // the browser retries by itself; once it gives up (e.g. the ticket expired after a long cut), start again with a new one
+  es.onerror = () => { setOnline(false); if (es.readyState === 2 && gen === evtGen) evtRetry = setTimeout(() => gen === evtGen && connectEvents(), 3000); };
 }
+function disconnectEvents() { evtGen++; clearTimeout(evtRetry); try { evtSource && evtSource.close(); } catch (_) { } evtSource = null; }
 function setOnline(v) {
   if (App.online === v) return; App.online = v;
   const el = $('#netState'); if (el) { el.className = 'netState ' + (v ? 'on' : 'off'); el.title = v ? 'متصل به سرور' : 'اتصال قطع است'; $('span', el).textContent = v ? 'متصل' : 'قطع'; }
@@ -231,19 +238,34 @@ function toast(msg, type = '', ms) {
 }
 function errToast(e) { console.error(e); toast(String(e && e.message || e).replace(/^Error:\s*/, ''), 'bad'); }
 
+let modalSeq = 0;
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 function modal({ title, body = '', size = '', foot = '', onClose } = {}) {
   const back = document.createElement('div'); back.className = 'modalBack';
-  back.innerHTML = `<div class="modal ${size}" role="dialog"><div class="modalHead"><h3>${title}</h3><button class="btn ghost icon" data-close>${icon('x')}</button></div>
+  const hid = 'mdl' + (++modalSeq), opener = document.activeElement;
+  back.innerHTML = `<div class="modal ${size}" role="dialog" aria-modal="true" aria-labelledby="${hid}"><div class="modalHead"><h3 id="${hid}">${title}</h3><button class="btn ghost icon" data-close aria-label="بستن">${icon('x')}</button></div>
     <div class="modalBody">${body}</div>${foot ? `<div class="modalFoot">${foot}</div>` : ''}</div>`;
   $('#modals').appendChild(back);
-  const close = () => { back.remove(); document.removeEventListener('keydown', onKey); onClose && onClose(); };
-  const onKey = (e) => { if (e.key === 'Escape' && back === $('#modals').lastElementChild) close(); };
+  let closed = false;
+  // remove(): take the dialog away without calling onClose (used when the same dialog is opened again with new data)
+  const remove = () => { if (closed) return false; closed = true; back.remove(); document.removeEventListener('keydown', onKey); try { if (opener && opener.isConnected && !$('#modals').lastElementChild) opener.focus({ preventScroll: true }); } catch (_) { } return true; };
+  const close = () => { if (remove()) onClose && onClose(); };
+  const onKey = (e) => {
+    if (back !== $('#modals').lastElementChild) return;
+    if (e.key === 'Escape') return close();
+    if (e.key === 'Tab') {   // keep the keyboard inside the dialog
+      const f = $$(FOCUSABLE, back).filter(x => x.offsetParent !== null); if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !back.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || !back.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+    }
+  };
   document.addEventListener('keydown', onKey);
   back.addEventListener('mousedown', (e) => { if (e.target === back) back.dataset.down = '1'; });
   back.addEventListener('mouseup', (e) => { if (e.target === back && back.dataset.down) close(); delete back.dataset.down; });
   $('[data-close]', back).onclick = close;
-  setTimeout(() => { const f = $('[autofocus], input:not([type=hidden]):not([readonly]):not([type=checkbox]), select, textarea', $('.modalBody', back)); f && f.focus(); }, 30);
-  return { el: back, body: $('.modalBody', back), close };
+  setTimeout(() => { if (closed) return; const f = $('[autofocus], input:not([type=hidden]):not([readonly]):not([type=checkbox]), select, textarea', $('.modalBody', back)) || $('[data-close]', back); f && f.focus(); }, 30);
+  return { el: back, body: $('.modalBody', back), close, remove };
 }
 function confirmDlg(message, { okText = 'بله', danger = false } = {}) {
   return new Promise(resolve => {

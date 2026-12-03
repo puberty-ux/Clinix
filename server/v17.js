@@ -211,7 +211,7 @@ function registerV17({ route, need, db, ops, audit, bus, UserError, version, sta
       .map(t => { let c = null; try { c = db.scalar(`SELECT COUNT(*) FROM ${t}`); } catch (_) { } return { table: t, rows: c }; });
     const level = checks.some(c => c.level === 'bad') ? 'bad' : checks.some(c => c.level === 'warn') ? 'warn' : 'good';
     return { level, checks, version, node: process.versions.node, electron: process.versions.electron || null, started: startedAt, uptime_s: Math.round(process.uptime()),
-      db: { file: db.file, size, schema: db.getSetting('schema_version') }, backups: backups.slice(0, 5).map(b => ({ name: b.f, at: new Date(b.t).toISOString(), size: b.size })),
+      db: { file: db.file, size, schema: db.getSetting('schema_version'), engine: db.engine }, backups: backups.slice(0, 5).map(b => ({ name: b.f, at: new Date(b.t).toISOString(), size: b.size })),
       disk, tables, sessions: db.scalar('SELECT COUNT(*) FROM sessions'), online: clients.size, memory_mb: Math.round(process.memoryUsage().rss / 1048576) };
   });
 }

@@ -9,7 +9,9 @@ OUT = sys.argv[2] if len(sys.argv) > 2 else 'scripts/out'
 SHOTS = len(sys.argv) > 3
 os.makedirs(OUT, exist_ok=True)
 USERS = {'admin': ('admin', '1234'), 'stock': ('stock', '1111'), 'reception': ('reception', '1111'), 'doctor': ('dr.khatibi', '1111'), 'pharmacy': ('pharmacy', '1111'), 'lab': ('lab', '1111')}
-SIZES = [(1366, 768), (1024, 700)]
+# desktop, small desktop, tablet (portrait) and phone; AUDIT_SIZES=1366x768,390x844 to choose
+SIZES = [tuple(int(x) for x in s.split('x')) for s in os.environ.get('AUDIT_SIZES', '1366x768,1024x700,820x1180,390x844').split(',')]
+ROLES = os.environ.get('AUDIT_ROLES', '').split(',') if os.environ.get('AUDIT_ROLES') else None
 problems, errors = [], []
 
 CHECK = """() => {
@@ -47,8 +49,9 @@ def audit(pg, role, page, label):
   for p in pg.evaluate(CHECK): problems.append(f'[{role}/{label}] {page}: {p}')
 
 with sync_playwright() as p:
-  b = p.chromium.launch()
+  b = p.chromium.launch(args=['--no-proxy-server'])
   for role, (user, pw) in USERS.items():
+    if ROLES and role not in ROLES: continue
     for theme in ('light', 'dark'):
       ctx = b.new_context(viewport={'width': SIZES[0][0], 'height': SIZES[0][1]}, locale='fa-IR')
       pg = ctx.new_page()
@@ -59,6 +62,7 @@ with sync_playwright() as p:
       pg.goto(f'{BASE}/?station={role}')
       pg.fill('#loginUser', user); pg.fill('#loginPass', pw); pg.click('#loginForm button[type=submit]')
       pg.wait_for_selector('#app:not(.hidden)', timeout=8000); pg.wait_for_timeout(600)
+      pg.evaluate("document.querySelectorAll('#modals .modalBack').forEach(m => m.remove())")
       pg.evaluate("window.confirmDlg = async () => true; window.canSee = () => true")
       pg.evaluate("document.documentElement.dataset.theme = '%s'" % theme)
       pages = pg.evaluate("NAV.filter(n => App.user.role === 'admin' || n[3].includes(App.user.role)).map(n => n[0]).filter((x, i, a) => a.indexOf(x) === i && Pages[x])")

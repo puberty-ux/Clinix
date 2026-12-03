@@ -114,8 +114,10 @@ async function patientDocsDialog(p) {
       <input id="pdTitle" placeholder="عنوان (مثلاً: راپور سونوگرافی بیرونی، عکس X-Ray…)" style="flex:1"><select id="pdKind" style="width:auto">${opt(['راپور بیرونی', 'عکس / رادیولوژی', 'نسخه قبلی', 'سند شخصی', 'سایر'], 'راپور بیرونی')}</select>
       <button class="btn primary" id="pdUp">${icon('upload')} انتخاب فایل (عکس یا PDF)</button></div><div class="docGrid" id="pdG"></div>`, foot: `<button class="btn" data-close>بستن</button>` });
   $('[data-close]', m.el.querySelector('.modalFoot')).onclick = m.close;
-  const url = (d) => `/api/patient-docs/file/${d.id}?token=${encodeURIComponent(API.token)}`;
+  let tk = await ticket();
+  const url = (d) => `/api/patient-docs/file/${d.id}?ticket=${encodeURIComponent(tk)}`;
   const load = async () => {
+    tk = await ticket();
     const list = await API.get('/api/patient-docs/' + p.id);
     $('#pdG', m.el).innerHTML = list.map(d => `<div class="docTile pop"><a href="#" data-view="${d.id}">${/^image/.test(d.mime) ? `<img src="${url(d)}" alt="" loading="lazy">` : `<div class="pdfIc">PDF</div>`}</a>
       <div class="dtInfo"><b>${esc(d.title)}</b><small>${esc(d.kind || '')} · ${fmtDate(d.created_at)} · ${Math.max(1, Math.round(d.size / 1024))} KB</small></div>

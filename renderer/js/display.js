@@ -54,9 +54,11 @@
     catch (e) { if (e.status === 401) { token = ''; try { localStorage.removeItem('acdb_display_token'); } catch (_) { } login(); } else if (e.status === 403 && /تأیید/.test(e.message)) { $('#root').innerHTML = `<div class="dLogin"><h2 style="margin:0">این صفحه هنوز تأیید نشده</h2><p>${esc(e.message)}</p><a href="/" style="color:inherit">رفتن به صفحه اصلی و درخواست تأیید</a></div>`; } }
   }
   function tick() { const d = new Date(); const c = $('#clk'); if (c) c.innerHTML = `<b>${faT.format(d)}</b>${fa.format(d)}`; }
-  function connect() {
+  async function connect() {
     try { es && es.close(); } catch (_) { }
-    es = new EventSource(`/api/events?token=${encodeURIComponent(token)}&station=display`);
+    let t; try { t = await api('POST', '/api/ticket', {}); } catch (_) { setTimeout(connect, 5000); return; }
+    es = new EventSource(`/api/events?ticket=${encodeURIComponent(t)}&station=display`);
+    es.onerror = () => { if (es.readyState === 2) setTimeout(connect, 3000); };   // ticket expired after a long cut → a new one
     es.addEventListener('msg', (e) => { let m; try { m = JSON.parse(e.data); } catch (_) { return; } if (m.type === 'queue:call') showCall(m.data); else if (/^visit/.test(m.type)) load(); else if (m.type === 'reload') location.reload(); });
   }
   function board() {

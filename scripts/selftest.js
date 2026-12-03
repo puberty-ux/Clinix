@@ -346,6 +346,21 @@ const r2 = (x) => Math.round(Number(x) * 100) / 100;
     await assert.rejects(call(D, 'GET', '/api/debts'), /دسترسی/); ok('the doctor cannot open «قرضه‌ها»');
   }
 
+  // ---- v1.11: the Stock station keeps money and stock, but sees no patient medical data
+  {
+    for (const u of ['/api/list/patients', '/api/get/patients/1', '/api/list/prescriptions', '/api/rx/' + enc.rx.rx_code, '/api/patient-file/1', '/api/encounter/1', '/api/verify?q=x'])
+      await assert.rejects(call(S, 'GET', u), /طبی|دسترسی/, 'stock must not open ' + u);
+    ok('stock: patient list, prescriptions, patient files and lab reports are closed');
+    const lr = await call(S, 'GET', '/api/list/lab_requests?limit=5');
+    assert.ok(lr.length && lr.every(x => !('tests' in x) && !('clinical_notes' in x) && !('note' in x) && 'net' in x && 'full_name' in x));
+    const vs = await call(S, 'GET', '/api/list/visits?limit=5'); assert.ok(vs.every(x => !('weight' in x) && 'fee' in x));
+    const pend = await call(S, 'GET', '/api/cashier/pending'); assert.ok(JSON.stringify(pend).indexOf('"tests"') < 0);
+    const day = await call(S, 'GET', `/api/cashier/day?from=${t}&to=${t}`); assert.ok(day.totals.all > 0);
+    ok('stock: money lists keep names and amounts; test names, notes, weight… removed');
+    const cat = await call(S, 'GET', '/api/lab/catalog'); assert.ok(Array.isArray(cat.tests) && cat.tests.length > 10); ok('stock: the lab test catalog (not patient data) stays complete');
+    const pl = await call(R, 'GET', '/api/list/patients?limit=1'); assert.ok('allergies' in pl[0]); ok('reception still sees the full patient record');
+  }
+
   const net = await call(A, 'GET', '/api/network'); ok('network info: ' + net.addresses.map(a => a.address).join(','));
   await srv.close();
   console.log('ALL TESTS PASSED');

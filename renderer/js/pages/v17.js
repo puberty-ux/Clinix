@@ -85,7 +85,7 @@ async function v17MergeDialog(q) {
       foot: `<button class="btn danger" data-ok>${icon('users', 14)} یکجا کن</button><button class="btn" data-no>انصراف</button>` });
     $('[data-no]', m.el).onclick = () => m.close();
     $('[data-ok]', m.el).onclick = (e) => busy(e.currentTarget, async () => {
-      try { const r = await API.post('/api/patients/merge', { keep: K.id, drop: D.id }); toast(`${D.code} با ${r.code} یکجا شد`, 'good'); resolve(true); m.el.remove(); }
+      try { const r = await API.post('/api/patients/merge', { keep: K.id, drop: D.id }); toast(`${D.code} با ${r.code} یکجا شد`, 'good'); resolve(true); m.remove(); }
       catch (err) { errToast(err); }
     });
   });
