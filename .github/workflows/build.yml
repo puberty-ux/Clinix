@@ -50,7 +50,9 @@ jobs:
           ELECTRON_RUN_AS_NODE: '1'
         run: |
           npx electron -e "try { require('node:sqlite'); console.log('Electron ' + process.versions.electron + ': built-in SQLite available → native engine') } catch (e) { console.log('Electron ' + process.versions.electron + ': no built-in SQLite → sql.js engine') }"
-          npx electron scripts/selftest.js
+          npx electron scripts/enginetest.js
+          # the full workflow test needs fetch (Node 18+), so only inside the Windows 10/11 Electron
+          if [ "${{ matrix.flavor }}" = "modern" ]; then npx electron scripts/selftest.js; fi
       - name: Build installer
         shell: bash
         run: |
