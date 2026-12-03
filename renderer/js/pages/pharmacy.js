@@ -66,6 +66,8 @@ Pages.pos = {
         </div>
       </div>`;
     const linesEl = $('#lines', view);
+    // v1.10: «فروش به قرض» — the sale goes to a person's debts (pages/v20.js)
+    st.credit = typeof posCredit === 'function' ? posCredit(view, st, () => calc()) : null;
     const draw = () => {
       linesEl.innerHTML = st.lines.map((l, i) => {
         const short = l.med && l.qty > l.med.stock;
@@ -85,6 +87,7 @@ Pages.pos = {
       let disc = $('#dAmt', view).value !== '' ? Math.min(sub, Number($('#dAmt', view).value) || 0) : r2(sub * (Number($('#dPct', view).value) || 0) / 100);
       const net = r2(sub - disc);
       $('#tSub', view).textContent = money(sub); $('#tNet', view).textContent = money(net); $('#bigNet', view).textContent = money(net) + ' ' + currency();
+      if (st.credit && st.credit.on()) { st.net = net; st.disc = disc; st.sub = sub; return st.credit.onCalc(net); }
       if (central) { $('#change', view).innerHTML = `<span>قابل پرداخت در صندوق پذیرش: <b>${money(net)}</b></span>`; st.net = net; st.disc = disc; st.sub = sub; return; }
       if (!$('#paid', view).dataset.touched) $('#paid', view).value = net;
       const paid = Number($('#paid', view).value) || 0;
@@ -133,6 +136,7 @@ Pages.pos = {
       $('#dPct', view).value = rx.discount_pct || 0; $('#dAmt', view).value = '';
       $('#drDisc', view).textContent = rx.discount_pct ? `(داکتر: ${fmtNum(rx.discount_pct)}٪)` : '';
       delete $('#paid', view).dataset.touched;
+      if (st.credit) st.credit.onRx(rx);
       draw();
     };
     const sell = (btn, print) => busy(btn, async () => {
@@ -143,10 +147,12 @@ Pages.pos = {
       if (short.length && !(await confirmDlg(`موجودی ${short.map(l => esc(l.med.name)).join('، ')} کافی نیست. ادامه می‌دهید؟`))) return;
       const ctrl = st.lines.filter(l => l.on && l.med && l.qty > 0 && l.med.controlled);
       if (ctrl.length && !st.rx && !(await confirmDlg(`${icon('alert', 15)} دوای کنترل شده (${ctrl.map(l => esc(l.med.name)).join('، ')}) بدون نسخه داکتر فروخته می‌شود و در دفتر دواهای کنترل شده ثبت می‌شود. ادامه می‌دهید؟`, { danger: true }))) return;
+      const credit = st.credit && st.credit.on() ? st.credit.payload() : null;   // throws when no person is chosen
       const sale = await API.post('/api/sales/create', { prescription_id: st.rx?.id, patient_name: st.rx ? undefined : $('#ptName', view).value, items,
         discount_pct: $('#dAmt', view).value === '' ? $('#dPct', view).value : undefined, discount: $('#dAmt', view).value === '' ? undefined : $('#dAmt', view).value,
-        paid: $('#paid', view).value, pay_method: $('#pm', view).value, note: $('#note', view).value });
-      toast(central && sale.balance > 0.001 ? `فروش ${sale.sale_code} ثبت شد — ${money(sale.balance)} ${currency()} در صندوق پذیرش پرداخت شود` : `فروش ${sale.sale_code} ثبت شد — ${money(sale.net)} ${currency()}`, 'good');
+        paid: $('#paid', view).value, pay_method: $('#pm', view).value, note: $('#note', view).value, ...(credit || {}) });
+      if (sale.debtor) toast(`فروش ${sale.sale_code} به حساب قرضه «${sale.debtor.name}» ثبت شد — مجموع قرضه: ${money(sale.debtor.balance)} ${currency()}`, 'good');
+      else toast(central && sale.balance > 0.001 ? `فروش ${sale.sale_code} ثبت شد — ${money(sale.balance)} ${currency()} در صندوق پذیرش پرداخت شود` : `فروش ${sale.sale_code} ثبت شد — ${money(sale.net)} ${currency()}`, 'good');
       if (print) await printDoc(saleReceiptsHTML(sale), { size: 'receipt', title: sale.sale_code });
       else if (typeof salePreview === 'function') salePreview(sale); else previewDoc(saleReceiptsHTML(sale), { size: 'receipt', title: sale.sale_code });
       go('pos');
@@ -175,7 +181,7 @@ Pages.sales = {
       if ($('#s_kind', view).value === 'rx') q['notnull.rx_code'] = 1; if ($('#s_kind', view).value === 'free') q['null.rx_code'] = 1;
       rows = await API.list('sales', q);
       $('#sB', view).innerHTML = rows.map(s => `<tr><td class="codeTag">${esc(s.sale_code)}</td><td>${fmtDate(s.date)} <small class="muted">${fmtTime(s.created_at)}</small></td><td class="codeTag">${esc(s.rx_code || '—')}</td><td>${esc(s.patient_name || '—')}</td><td class="c">${s.item_count}</td>
-        <td>${money(s.subtotal)}</td><td>${s.discount ? money(s.discount) : ''}</td><td class="money">${money(s.net)}</td><td class="neg">${s.returned ? money(s.returned) : ''}</td><td>${s.balance > 0.001 ? `${pill(s.paid ? 'باقی ' + money(s.balance) : 'پرداخت نشده', s.paid ? 'warn' : 'bad')}` : s.balance < -0.001 ? pill('قابل بازپرداخت ' + money(-s.balance), 'bad') : pill('پرداخت شد', 'good')}</td>${seeProfit ? `<td class="${s.profit >= 0 ? 'pos' : 'neg'}">${money(s.profit)}</td>` : ''}<td>${esc(s.seller || '')}</td>
+        <td>${money(s.subtotal)}</td><td>${s.discount ? money(s.discount) : ''}</td><td class="money">${money(s.net)}</td><td class="neg">${s.returned ? money(s.returned) : ''}</td><td>${s.debtor_id ? pill('قرضه', 'violet') + ' ' : ''}${s.balance > 0.001 ? `${pill(s.paid ? 'باقی ' + money(s.balance) : 'پرداخت نشده', s.paid ? 'warn' : 'bad')}` : s.balance < -0.001 ? pill('قابل بازپرداخت ' + money(-s.balance), 'bad') : pill('پرداخت شد', 'good')}</td>${seeProfit ? `<td class="${s.profit >= 0 ? 'pos' : 'neg'}">${money(s.profit)}</td>` : ''}<td>${esc(s.seller || '')}</td>
         <td>${s.status === 'done' ? '' : pill(s.status === 'returned' ? 'برگشت کامل' : 'برگشت قسمی', 'warn')}</td><td class="nowrap"><button class="btn sm" data-act="view" data-id="${s.id}">${icon('receipt', 14)} رسید</button> <button class="btn sm" data-act="ret" data-id="${s.id}">برگشت</button>${!centralPharmacy() && Math.abs(s.balance) > 0.001 && isRole('pharmacy', 'stock') ? ` <button class="btn sm success" data-act="pay" data-id="${s.id}" data-bal="${s.balance}">${icon('cash', 14)}</button>` : ''}</td></tr>`).join('') || emptyRow(14);
       const tot = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
       $('#sS', view).innerHTML = `<span>تعداد: <b>${rows.length}</b></span><span>پرداخت نشده: <b class="neg">${money(rows.reduce((a, r) => a + Math.max(0, r.balance), 0))}</b></span><span>فروش خالص: <b>${money(tot('net'))}</b></span><span>برگشتی: <b>${money(tot('returned'))}</b></span><span>بعد از برگشت: <b>${money(tot('net') - tot('returned'))}</b></span>${seeProfit ? `<span>مفاد: <b class="pos">${money(tot('profit'))}</b></span>` : ''}`;

@@ -290,6 +290,62 @@ const r2 = (x) => Math.round(Number(x) * 100) / 100;
   const sx = await fetch(base + '/..%2f..%2fpackage.json'); assert.notEqual(sx.status, 200);
   const st2 = await fetch(base + '/%E0%A4%A'); assert.equal(st2.status, 400); ok('static files: no path escape, bad URL → 400');
 
+  // ---- v1.10: قرضه‌ها (medicine debts of staff and patients)
+  {
+    const thisM = new Date().toISOString().slice(0, 7);
+    // staff: fixed 20% switched on, settles from the salary
+    const sp = await call(P, 'POST', '/api/debts/person', { kind: 'staff', staff_id: stf, discount_pct: 20, auto_discount: 1 });
+    assert.equal(sp.kind, 'staff'); assert.equal(sp.pay_mode, 'salary'); assert.equal(sp.discount_pct, 20);
+    const cs = await call(P, 'POST', '/api/sales/create', { credit: true, debtor: { id: sp.id }, items: [{ medicine_id: para.id, qty: 10 }] });
+    assert.equal(cs.subtotal, 65); assert.equal(cs.net, 52); assert.equal(cs.paid, 0); assert.equal(cs.pay_method, 'credit'); assert.equal(cs.debtor.balance, 52);
+    ok('credit sale to a staff member: fixed 20% applied automatically, 52 owed, nothing paid');
+    const cs2 = await call(P, 'POST', '/api/sales/create', { credit: true, debtor: { id: sp.id }, debtor_discount: false, discount_pct: 0, items: [{ medicine_id: para.id, qty: 2 }] });
+    assert.equal(cs2.net, 13); ok('the fixed % can be switched off for one sale');
+    const pend = await call(R, 'GET', '/api/cashier/pending');
+    assert.ok(!pend.sales.some(x => x.id === cs.id || x.id === cs2.id)); ok('credit sales are not waiting at the cashier');
+    let pp = await call(R, 'GET', '/api/debts/person/' + sp.id);
+    assert.equal(pp.person.balance, 65); assert.equal(pp.sales.length, 2);
+    // salary deduction 40 for this month + discount 5
+    await assert.rejects(call(R, 'POST', '/api/debts/settle', { debtor_id: sp.id, amount: 70, method: 'cash' }), /بیشتر/); ok('cannot pay more than the debt');
+    const st1 = await call(R, 'POST', '/api/debts/settle', { debtor_id: sp.id, amount: 40, method: 'salary', salary_month: thisM, discount: 5 });
+    assert.equal(st1.balance, 20);
+    const adv = (await call(R, 'GET', `/api/staff/advances?staff_id=${stf}&month=${thisM}`)).find(a => a.source === 'debt');
+    assert.equal(adv.amount, 40); ok('40 deducted from this month\'s salary (staff advance), 5 discount → 20 left');
+    await assert.rejects(call(R, 'POST', '/api/staff/advance-del/' + adv.id), /قرضه/); ok('the salary deduction can only be undone from «قرضه‌ها»');
+    const s1 = await call(P, 'GET', '/api/sales/' + cs.id); assert.equal(s1.paid, 40); assert.equal(s1.net, 52 - 5 + 0); assert.equal(s1.discount, 13 + 5);
+    ok('oldest sale settled first: paid 40, its price lowered by the 5 discount');
+    const day = await call(R, 'GET', `/api/cashier/day?from=${t}&to=${t}`);
+    if (day) { assert.ok(!day.payments.filter(x => x.method !== 'salary').some(x => x.note && /کسر از معاش/.test(x.note))); }
+    // undo newest first
+    const moves = pp = await call(R, 'GET', '/api/debts/person/' + sp.id);
+    const disc = moves.moves.find(m => m.type === 'discount'), sal = moves.moves.find(m => m.type === 'salary');
+    await assert.rejects(call(R, 'POST', '/api/debts/undo/' + sal.id), /بعدی/); ok('undo goes newest first');
+    await call(R, 'POST', '/api/debts/undo/' + disc.id); await call(R, 'POST', '/api/debts/undo/' + sal.id);
+    assert.equal((await call(R, 'GET', '/api/debts/person/' + sp.id)).person.balance, 65);
+    assert.ok(!(await call(R, 'GET', `/api/staff/advances?staff_id=${stf}&month=${thisM}`)).some(a => a.source === 'debt')); ok('undo restores the debt, the sale and the salary');
+
+    // patient: an open cashier bill moved to debts, a manual old debt, cash + percent discount
+    const walk = await call(P, 'POST', '/api/sales/create', { patient_name: 'احمد', items: [{ medicine_id: para.id, qty: 4 }] });
+    assert.ok((await call(R, 'GET', '/api/cashier/pending')).sales.some(x => x.id === walk.id));
+    const att = await call(R, 'POST', '/api/debts/attach-sale', { sale_id: walk.id, debtor: { kind: 'patient', name: 'احمد ولد کریم', phone: '0700000000' } });
+    assert.ok(!(await call(R, 'GET', '/api/cashier/pending')).sales.some(x => x.id === walk.id)); ok('an open cashier bill is moved to a patient\'s debts');
+    await call(R, 'POST', '/api/debts/manual', { debtor_id: att.debtor, amount: 500, date: t, note: 'از کتابچه قدیمی' });
+    let pd = (await call(R, 'GET', '/api/debts/person/' + att.debtor)).person;
+    assert.equal(pd.balance, 526); assert.equal(pd.kind, 'patient'); ok('manual old debt 500 + sale 26 = 526');
+    await assert.rejects(call(P, 'POST', '/api/debts/settle', { debtor_id: att.debtor, amount: 100, method: 'cash' }), /صندوق پذیرش/); ok('central cashier: pharmacy cannot take cash for debts');
+    await assert.rejects(call(R, 'POST', '/api/debts/settle', { debtor_id: att.debtor, amount: 100, method: 'salary', salary_month: thisM }), /کارمندان/); ok('salary deduction only for staff');
+    const before = (await call(R, 'GET', `/api/cashier/day?from=${t}&to=${t}`));
+    const r3 = await call(R, 'POST', '/api/debts/settle', { debtor_id: att.debtor, amount: 300, method: 'cash', discount_pct: 10 });
+    assert.equal(r3.discount, 52.6); assert.equal(r3.balance, r2(526 - 300 - 52.6)); ok(`cash 300 + 10% discount (52.6) → ${r3.balance} left`);
+    const after = (await call(R, 'GET', `/api/cashier/day?from=${t}&to=${t}`));
+    if (before && after) { assert.equal(r2(after.totals.sale - before.totals.sale), 300); ok('the 300 cash is in today\'s accounts (pharmacy)'); }
+    const list = await call(R, 'GET', '/api/debts?kind=patient&open=1'); assert.ok(list.some(x => x.id === att.debtor && x.balance === r3.balance));
+    const tot = await call(A, 'GET', '/api/debts/totals'); assert.ok(tot.open >= 65 + r3.balance - 0.01); ok(`totals: ${tot.open} open, staff ${tot.staff}, patients ${tot.patient}`);
+    await call(R, 'POST', '/api/debts/person', { kind: 'staff', staff_id: stf, discount_pct: 10, auto_discount: 1, credit_limit: 70 });
+    await assert.rejects(call(P, 'POST', '/api/sales/create', { credit: true, debtor: { id: sp.id }, items: [{ medicine_id: para.id, qty: 5 }] }), /سقف/); ok('credit limit stops new credit sales');
+    await assert.rejects(call(D, 'GET', '/api/debts'), /دسترسی/); ok('the doctor cannot open «قرضه‌ها»');
+  }
+
   const net = await call(A, 'GET', '/api/network'); ok('network info: ' + net.addresses.map(a => a.address).join(','));
   await srv.close();
   console.log('ALL TESTS PASSED');

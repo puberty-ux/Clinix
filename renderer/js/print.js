@@ -186,7 +186,7 @@ function saleReceiptHTML(sale, copy) {
       ${i.returned_qty ? `<tr class="use"><td colspan="4">برگشت: ${fmtNum(i.returned_qty)}</td></tr>` : ''}`).join('')}
     </tbody></table>
     ${rcRow('جمع کل', money(sale.subtotal))}${sale.discount ? rcRow(`تخفیف (${fmtNum(sale.discount_pct, 0)}٪)`, money(sale.discount)) : ''}
-    ${rcRow('قابل پرداخت', money(sale.net) + ' ' + currency(), 'big')}${sale.returned ? rcRow('مبلغ برگشتی', money(sale.returned), 'bad') : ''}${rcPayRows(sale.net - (sale.returned || 0), sale.paid)}
+    ${rcRow('قابل پرداخت', money(sale.net) + ' ' + currency(), 'big')}${sale.returned ? rcRow('مبلغ برگشتی', money(sale.returned), 'bad') : ''}${sale.pay_method === 'credit' ? rcRow('به حساب قرضه', esc(sale.debtor_name || sale.patient_name || ''), 'bad') : ''}${rcPayRows(sale.net - (sale.returned || 0), sale.paid)}
     <div class="rcCode">${bc(sale.sale_code, 26)}</div>
     ${patient ? '' : `<div class="rcSign"><span>تحویل دهنده: ${esc(sale.seller || '')}</span><span>امضا: ............</span></div>`}
     ${rcFooter()}</div>`;

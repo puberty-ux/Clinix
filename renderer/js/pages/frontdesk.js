@@ -6,7 +6,7 @@ const SEX_CATS = [['nbM', 'نوزاد (پسر)'], ['nbF', 'نوزاد (دختر)
 const CASH_SECS = [['visit', 'فیس داکتران'], ['lab', 'لابراتوار'], ['sale', 'دواخانه'], ['admission', 'بستر'], ['deposit', 'امانت']];
 const BILL_KINDS = { visit: ['فیس داکتر', 'kind-visit'], lab: ['لابراتوار', 'kind-lab'], sale: ['دواخانه', 'kind-sale'], admission: ['بستر', 'kind-admission'], deposit: ['امانت', 'kind-deposit'] };
 const kindTag = (k) => `<span class="kindTag ${BILL_KINDS[k]?.[1] || ''}">${esc(BILL_KINDS[k]?.[0] || k)}</span>`;
-const payMethodFa = (m) => m === 'deposit' ? 'از پول امانت' : (PAY_METHODS[m] || m || '');
+const payMethodFa = (m) => m === 'deposit' ? 'از پول امانت' : m === 'salary' ? 'کسر از معاش' : m === 'credit' ? 'قرض' : (PAY_METHODS[m] || m || '');
 const labDueOf = (r) => r.status === 'requested' ? r2(r.subtotal - r2(r.subtotal * (r.discount_pct || 0) / 100) - r.paid) : r2(r.net - r.paid);
 
 // one pending row (visit / lab / sale / admission) → a bill for the cashier

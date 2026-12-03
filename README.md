@@ -27,6 +27,17 @@ flowchart TB
 
 Every station has light / dark / automatic mode and its own colour (Admin → settings → station colours, or *this computer*).
 
+**New in v1.10 — قرضه‌ها (medicine debts)**
+
+- A new page **«قرضه‌ها»** (pharmacy and reception menus; for the admin a tab of «صندوق و حسابات») with two parts: **پرسونل** (staff) and **مریضان** (patients). For each person: total taken, paid, discount given, debt left and how old the oldest debt is.
+- **Sell on credit:** in the pharmacy sale screen tick «فروش به قرض» and choose the staff member or patient (registered patient, or just a name and phone). The sale goes to that person's debts instead of the cashier.
+- **Discounts, both kinds:** a **fixed discount %** per person that is applied automatically to credit purchases (switch it on/off per person, and untick it for one sale), and a **discount when settling** (amount, %, quick 5/10/20 %, the person's own %, or "forgive the rest").
+- **Settling:** cash, or for staff **deduction from the salary** of a chosen month (it appears in payroll as a deduction). The oldest debts are paid first. Cash payments appear in the day's accounts under the pharmacy; salary deductions do not count as cash in the drawer. Every payment, deduction or discount can be undone (newest first; only today's for non-admins).
+- **Old debts** from the paper notebook can be entered as «قرضه دستی» with their date.
+- An open pharmacy bill at the central cashier has a «قرضه» button to move it to a person's debts (and back).
+- Per person: credit limit, account open/closed, phone, note, and a printed **statement (صورت حساب)** with the clinic letterhead.
+- In central-cashier mode the pharmacy can sell on credit, give discounts and deduct from salaries, but cash is taken at the reception.
+
 **New in v1.9 — every station is really separate, and the network is secure**
 
 - **Approved computers:** every station computer (and any browser) is approved once by the admin. The station shows a 6-digit code; the admin types it in *سیستم و امنیت ← کمپیوترهای مجاز*. From then on the **server** decides which station that computer is — the program cannot claim another one. The admin can rename a computer, move it to another section or remove its access (it is disconnected at once).
@@ -130,7 +141,7 @@ Import the old Excel book (`Database.xlsx`: sheets *stock*, *مصارف*, *حس�
 - Electron 22 (last version supporting Windows 7), one code base, six station builds (`scripts/build-station.js`, GitHub Actions builds all installers).
 - Server (`server/`): Node HTTP + JSON API with per-role permissions, Server-Sent Events for live updates, UDP broadcast for auto-discovery, SQLite via sql.js (no native modules), atomic saves, daily backups, audit log. Can also run headless: `npm run server`.
 - UI (`renderer/`): plain HTML/CSS/JS served by the server, Persian RTL, solar (حمل، ثور…) calendar and date picker, Chart.js, Vazirmatn & Noto Nastaliq fonts.
-- Tests: `npm test` — `scripts/selftest.js` (full API workflow) and `scripts/securitytest.js` (approved computers, HTTPS, server-decided stations, passwords, encrypted backups), `npm run demo -- ./data` (demo data), `scripts/ui_test.py` / `ui_flow.py` / `ui_flow2.py` / `ui_flow3.py` (Playwright).
+- Tests: `npm test` — `scripts/selftest.js` (full API workflow, incl. credit sales, debt settling, salary deduction and discounts) and `scripts/securitytest.js` (approved computers, HTTPS, server-decided stations, passwords, encrypted backups), `npm run demo -- ./data` (demo data), `scripts/ui_test.py` / `ui_flow.py` / `ui_flow2.py` / `ui_flow3.py` (Playwright).
 - Waiting-room display: `http://<admin-ip>:8750/display.html` on any TV / browser (or the button in reception).
 - Database upgrades itself on start (schema v3: cashier, deposits, beds, lab materials, departments, schedules, reception types, referrers, kits); old data is kept.
 

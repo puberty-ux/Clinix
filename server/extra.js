@@ -245,6 +245,7 @@ function registerExtra({ route, need, db, ops, audit, bus, dataDir, ROLES, UserE
   route('POST', '/api/staff/advance-del/:id', ({ user, params, req }) => {
     need(user, ...STAFF_ROLES);
     const a = db.get('SELECT * FROM staff_advances WHERE id=?', [Number(params.id)]); if (!a) return false;
+    if (a.source === 'debt') fail('این کسر مربوط به قرضه دواخانه است؛ از صفحه «قرضه‌ها» برگردانید تا قرضه هم دوباره حساب شود.');
     db.transaction(() => { if (a.withdrawal_id) ops.deleteWithdrawal(a.withdrawal_id, { ...user, role: 'admin' }); db.run('DELETE FROM staff_advances WHERE id=?', [a.id]); });
     audit(user, 'delete', 'staff_advances', a.id, JSON.stringify(a), req); return true;
   });

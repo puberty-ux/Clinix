@@ -16,6 +16,7 @@ const { registerExtra } = require('./extra');
 const { registerV15 } = require('./v15');
 const { registerV17 } = require('./v17');
 const { registerV19 } = require('./v19');
+const { registerDebts } = require('./debts');
 const sec = require('./security');
 
 const APP_ID = 'ACDB';
@@ -366,7 +367,7 @@ async function createServer(opts = {}) {
 
   // pharmacy
   route('GET', '/api/rx/:code', ({ user, params }) => { need(user, 'pharmacy', 'stock', 'doctor'); return ops.getRx(decodeURIComponent(params.code)); });
-  route('POST', '/api/sales/create', ({ user, body, req }) => { need(user, 'pharmacy'); const s = ops.createSale(body, user); audit(user, 'create', 'sale', s.id, `${s.sale_code} ${s.net}`, req); return s; });
+  route('POST', '/api/sales/create', ({ user, body, req }) => { need(user, 'pharmacy'); const s = body.credit && body.debtor ? debts.createCreditSale(body, user) : ops.createSale(body, user); audit(user, 'create', 'sale', s.id, `${s.sale_code} ${s.net}`, req); return s; });
   route('GET', '/api/sales/:id', ({ user, params }) => { need(user, 'pharmacy', 'stock', 'reception'); return ops.saleFull(Number(params.id)); });
   route('POST', '/api/sales/return/:id', ({ user, body, params, req }) => { need(user, 'pharmacy', 'stock'); const s = ops.returnSale(Number(params.id), body.items, body.note, user); audit(user, 'return', 'sale', s.id, JSON.stringify(body.items), req); return s; });
 
@@ -564,6 +565,7 @@ async function createServer(opts = {}) {
   // every login made on one computer (when that computer is revoked or moved to another station)
   const endSessionsWhere = (deviceId) => { for (const r of db.all('SELECT token FROM sessions WHERE device_id=?', [deviceId])) sessionTools.end(r.token); };
   registerV17({ route, need, db, ops, audit, bus, UserError, version, startedAt, backupDir, sessionTools, clients, autoBackup });
+  const debts = registerDebts({ route, need, db, ops, audit, bus, UserError });
   registerV19({ route, need, db, audit, bus, UserError, clientIp, fingerprint: tls?.fingerprint, setCookie: setDeviceCookie, endSessionsWhere,
     devices: { changed: () => devCache.clear(), online: () => new Set([...clients.values()].map(c => c.user.device_id).filter(Boolean)) } });
 

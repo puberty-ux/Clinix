@@ -1,0 +1,22 @@
+/* v1.10: قرضه‌ها */
+.segBtns { display: inline-flex; gap: 4px; padding: 3px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; flex-wrap: wrap; }
+.segBtns > button { border: 0; background: transparent; padding: 6px 14px; border-radius: 8px; cursor: pointer; color: var(--text-2); font: inherit; display: inline-flex; align-items: center; gap: 6px; }
+.segBtns > button.on { background: var(--surface); color: var(--brand); font-weight: 700; box-shadow: 0 1px 3px rgba(15, 30, 60, .12); }
+.segBtns > button:disabled { opacity: .45; cursor: not-allowed; }
+.dpk { display: flex; flex-direction: column; gap: 8px; }
+.dpkSel { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--brand); background: var(--surface-2); }
+.dpkSel > b { font-size: 14px; }
+.dpkSel .btn { margin-inline-start: auto; }
+.dbActs { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.dbH { font-size: 13.5px; margin: 16px 0 8px; color: var(--text-2); display: flex; align-items: center; gap: 6px; }
+.dbSet { display: flex; flex-direction: column; gap: 10px; align-self: start; }
+.dbSet .swRow { padding: 6px 0; }
+.dbBal { display: flex; justify-content: space-between; align-items: baseline; padding: 12px 14px; border-radius: 12px; background: var(--bad-soft); color: var(--bad); margin-bottom: 12px; }
+.dbBal b { font-size: 22px; }
+.dbCalc { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.crBox { margin: 4px 0 10px; padding: 4px 12px 10px; border: 1px dashed var(--line); border-radius: 12px; }
+.crBox .swRow { border-bottom: 0; padding: 8px 0; }
+.crBox #crIn { display: flex; flex-direction: column; gap: 6px; }
+.crBox #crIn.hidden { display: none; }
+tr.undone td { color: var(--muted); text-decoration: line-through; }
+tr.undone td:nth-child(2), tr.undone td:last-child { text-decoration: none; }

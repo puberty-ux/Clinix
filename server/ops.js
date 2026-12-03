@@ -375,6 +375,7 @@ function makeOps(db, bus) {
     s.items = db.all(`SELECT si.*, m.code med_code, m.form, m.strength, m.unit, pi.dose, pi.frequency, pi.timing, pi.duration, pi.duration_unit, pi.note rx_note, pi.route
       FROM sale_items si LEFT JOIN medicines m ON m.id=si.medicine_id LEFT JOIN prescription_items pi ON pi.id=si.rx_item_id WHERE si.sale_id=? ORDER BY si.id`, [id]);
     s.patient = s.patient_id ? db.get('SELECT * FROM patients WHERE id=?', [s.patient_id]) : null;
+    if (s.debtor_id) s.debtor_name = db.scalar('SELECT name FROM debtors WHERE id=?', [s.debtor_id]);   // v1.10: credit sale (قرضه)
     return s;
   }
   function returnSale(id, items, note, user) {
@@ -997,7 +998,7 @@ function makeOps(db, bus) {
     return {
       visits: db.all("SELECT * FROM v_visits WHERE status NOT IN ('cancelled') AND ABS(net - paid) > 0.001 ORDER BY visit_date DESC, id DESC LIMIT 300"),
       labs: db.all("SELECT * FROM v_lab_requests WHERE status<>'cancelled' AND (status='requested' OR net - paid > 0.001) ORDER BY id DESC LIMIT 300"),
-      sales: db.all("SELECT * FROM v_sales WHERE status<>'void' AND ABS(net - returned - paid) > 0.001 ORDER BY id DESC LIMIT 300"),
+      sales: db.all("SELECT * FROM v_sales WHERE status<>'void' AND debtor_id IS NULL AND ABS(net - returned - paid) > 0.001 ORDER BY id DESC LIMIT 300"),   // credit sales are in «قرضه‌ها»
       admissions: db.all("SELECT * FROM v_admissions WHERE status<>'cancelled' AND (status='admitted' OR ABS(net - paid) > 0.001) ORDER BY id DESC LIMIT 100")
     };
   }
@@ -1035,8 +1036,11 @@ function makeOps(db, bus) {
         FROM admission_payments ap JOIN admissions a ON a.id=ap.admission_id JOIN patients p ON p.id=a.patient_id LEFT JOIN users u ON u.id=ap.created_by WHERE DATE(ap.created_at) BETWEEN ? AND ?
       UNION ALL SELECT 'deposit', dp.id, dp.amount, dp.method, dp.note, dp.station, dp.created_at, '', p.full_name, p.code, NULL, NULL, u.full_name
         FROM patient_deposits dp JOIN patients p ON p.id=dp.patient_id LEFT JOIN users u ON u.id=dp.created_by WHERE DATE(dp.created_at) BETWEEN ? AND ? AND dp.method<>'deposit'
-    ) ORDER BY created_at`, [...P, ...P, ...P, ...P, ...P]);
-    const cash = payments.filter(x => x.method !== 'deposit');
+      UNION ALL SELECT 'sale', dm.id, dm.to_manual, dm.method, IFNULL(dm.note, 'تسویه قرضه دستی'), dm.station, dm.created_at, 'قرضه', dd.name, NULL, NULL, NULL, u.full_name
+        FROM debt_moves dm JOIN debtors dd ON dd.id=dm.debtor_id LEFT JOIN users u ON u.id=dm.created_by WHERE dm.type IN ('payment','salary') AND dm.to_manual > 0 AND dm.undone_at IS NULL AND DATE(dm.created_at) BETWEEN ? AND ?
+    ) ORDER BY created_at`, [...P, ...P, ...P, ...P, ...P, ...P]);
+    // money that did not come into the drawer: paid from the patient's deposit, or medicine debt deducted from a salary
+    const cash = payments.filter(x => x.method !== 'deposit' && x.method !== 'salary');
     const sum = (f) => r2(cash.filter(f).reduce((a, x) => a + x.amount, 0));
     const byDoctor = db.all(`SELECT d.id, d.name, d.title, COUNT(DISTINCT v.id) visits, IFNULL(SUM(vp.amount),0) amount FROM visit_payments vp JOIN visits v ON v.id=vp.visit_id LEFT JOIN doctors d ON d.id=v.doctor_id
       WHERE DATE(vp.created_at) BETWEEN ? AND ? AND IFNULL(vp.method,'')<>'deposit' GROUP BY d.id ORDER BY amount DESC`, P);
@@ -1294,13 +1298,15 @@ function makeOps(db, bus) {
       (o, r) => { o.wd_ph_personal = r.php; o.wd_ph_factor = r.phf; o.wd_ph_other = r.pho; o.wd_lab_personal = r.lp; o.wd_lab_external = r.le; o.wd_lab_other = r.lo; o.wd_rc_personal = r.rp; o.wd_rc_other = r.ro; o.wd_by = r.bw || ''; });
     add("SELECT date d, SUM(qty * IFNULL(unit_cost,0)) s FROM lab_item_moves WHERE kind='in' AND date BETWEEN ? AND ? GROUP BY d", (o, r) => o.lab_purchases = r.s);
     add('SELECT date d, SUM(net) s FROM purchases WHERE date BETWEEN ? AND ? GROUP BY d', (o, r) => o.purchases = r.s);
-    add("SELECT DATE(created_at) d, SUM(amount) s FROM sale_payments WHERE DATE(created_at) BETWEEN ? AND ? AND IFNULL(method,'')<>'deposit' GROUP BY d", (o, r) => o.ph_cash = r.s);
+    add("SELECT DATE(created_at) d, SUM(amount) s FROM sale_payments WHERE DATE(created_at) BETWEEN ? AND ? AND IFNULL(method,'') NOT IN ('deposit','salary') GROUP BY d", (o, r) => o.ph_cash = r.s);
+    add("SELECT DATE(created_at) d, SUM(to_manual) s FROM debt_moves WHERE type='payment' AND undone_at IS NULL AND DATE(created_at) BETWEEN ? AND ? GROUP BY d", (o, r) => o.debt_manual_cash = r.s);
     add("SELECT DATE(created_at) d, SUM(amount) s FROM admission_payments WHERE DATE(created_at) BETWEEN ? AND ? AND IFNULL(method,'')<>'deposit' GROUP BY d", (o, r) => o.ipd = r.s);
     add("SELECT date d, SUM(amount) s FROM purchase_payments WHERE date BETWEEN ? AND ? AND IFNULL(method,'')<>'return' GROUP BY d", (o, r) => o.supplier_paid = r.s);
     add('SELECT date d, pharmacy_sales s, lab_income l FROM legacy_daily WHERE date BETWEEN ? AND ?', (o, r) => { o.legacy_ph = r.s; o.legacy_lab = r.l; });
     const out = [...map.values()].sort((a, b) => a.date < b.date ? -1 : 1);
     for (const o of out) {
       for (const k of Object.keys(o)) if (k !== 'date' && k !== 'wd_by') o[k] = r2(o[k]);
+      o.ph_cash = r2((o.ph_cash || 0) + (o.debt_manual_cash || 0));   // + cash for old (manual) medicine debts
       o.ph_net = r2(o.ph_sales - o.ph_returns + o.legacy_ph);           // pharmacy sales after returns (+ imported history)
       o.ph_profit = r2(o.ph_sales - o.ph_returns - o.ph_cost);
       o.lab_total = r2(o.lab_income + o.legacy_lab);
